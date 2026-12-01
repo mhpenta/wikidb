@@ -1,0 +1,10 @@
+{
+  "source_reference": {"document_type": "filing", "document_id": "0000000000-26-000012"},
+  "source_url": "https://viewer.example.com/documents/0000000000-26-000012",
+  "highlight_id": 481516,
+  "highlight_url": "https://viewer.example.com/h/ab3x",
+  "quote": "Revenue grew 20%.",
+  "prefix": "Compared with the prior year, ",
+  "suffix": " Gross margin was unchanged.",
+  "source_text_hash": "sha256:5f2b8c1e9a7d4036b1c2e8f4a6d90b3c7e15f8a2d4c6b0e9f1a3c5d7e9b2a4c6"
+}

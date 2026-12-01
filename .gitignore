@@ -1,0 +1,35 @@
+# Go build and test output
+/wikidb
+/wikidb.exe
+/bin/
+*.test
+/coverage.out
+/coverage.html
+
+# Local Go workspace
+/go.work
+/go.work.sum
+
+# Local SQLite databases and sidecar files
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+
+# Local notes and skills
+/notes.md
+/skills/
+
+# Local environment files and the documented CLI token file
+.env
+.env.*
+!.env.example
+!.env.*.example
+/token.txt
+
+# Local IDE and macOS files
+/.idea/
+/.vscode/
+.DS_Store
