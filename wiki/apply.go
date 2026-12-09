@@ -108,6 +108,13 @@ func (s *Service) Apply(ctx context.Context, wiki string, change Change) (Change
 	if err != nil {
 		return ChangeResult{}, s.explain(ctx, in.store, err)
 	}
+	if s.afterCommit != nil && !result.Replayed {
+		if err := s.afterCommit(ctx, in.wiki.ID, result.Seq); err != nil {
+			result.Warnings = append(result.Warnings, Warning{
+				Code: "after_commit_failed", Message: "The change was saved. A post-commit action failed.",
+			})
+		}
+	}
 	return result, nil
 }
 

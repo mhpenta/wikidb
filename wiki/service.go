@@ -18,6 +18,7 @@ type Service struct {
 	store       Store
 	authorizer  Authorizer
 	resolver    SourceResolver
+	afterCommit func(context.Context, WikiID, int64) error
 	conventions string
 	home        string
 	limits      Limits
@@ -31,6 +32,11 @@ type Options struct {
 	Authorizer Authorizer
 	// Resolver connects sources to a system the host owns. It is optional.
 	Resolver SourceResolver
+	// AfterCommit runs synchronously after Apply commits a new change, once for
+	// the whole change. Concurrent calls may arrive out of sequence. Use Changes
+	// to catch up after an interruption. The context is the caller's context.
+	// A hook error adds an after_commit_failed warning to this response only.
+	AfterCommit func(ctx context.Context, wikiID WikiID, seq int64) error
 	// Conventions is the host's own guidance for agents, shown beside the
 	// built-in guide. It is never read from wiki pages.
 	Conventions string
@@ -127,6 +133,7 @@ func New(store Store, options Options) (*Service, error) {
 		store:       store,
 		authorizer:  options.Authorizer,
 		resolver:    options.Resolver,
+		afterCommit: options.AfterCommit,
 		conventions: strings.TrimSpace(options.Conventions),
 		limits:      options.Limits,
 	}, nil
