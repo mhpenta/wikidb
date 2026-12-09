@@ -9,6 +9,9 @@ import (
 	"unicode/utf8"
 )
 
+// AfterCommitFunc receives the wiki ID and sequence number of a committed change.
+type AfterCommitFunc func(ctx context.Context, wikiID WikiID, seq int64) error
+
 // Service holds the wiki's rules. Tools and hosts call it, and it calls the
 // store. Every call names a wiki by slug, takes the caller from the context, and
 // asks the Authorizer before it does anything.
@@ -18,7 +21,7 @@ type Service struct {
 	store       Store
 	authorizer  Authorizer
 	resolver    SourceResolver
-	afterCommit func(context.Context, WikiID, int64) error
+	afterCommit AfterCommitFunc
 	conventions string
 	home        string
 	limits      Limits
@@ -36,7 +39,7 @@ type Options struct {
 	// the whole change. Concurrent calls may arrive out of sequence. Use Changes
 	// to catch up after an interruption. The context is the caller's context.
 	// A hook error adds an after_commit_failed warning to this response only.
-	AfterCommit func(ctx context.Context, wikiID WikiID, seq int64) error
+	AfterCommit AfterCommitFunc
 	// Conventions is the host's own guidance for agents, shown beside the
 	// built-in guide. It is never read from wiki pages.
 	Conventions string
