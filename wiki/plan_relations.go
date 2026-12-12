@@ -77,7 +77,11 @@ func (p *plan) addRelation(op *AddRelation) error {
 	if err := checkText("the note", note, maxNoteRunes); err != nil {
 		return err
 	}
+	if err := p.preloadCitations(op.Citations); err != nil {
+		return err
+	}
 	var citations []Citation
+	seen := make(map[Citation]bool)
 	for _, citation := range op.Citations {
 		citation = Citation{Source: strings.TrimSpace(citation.Source), Locator: oneLine(citation.Locator)}
 		if citation.Source == "" {
@@ -86,12 +90,13 @@ func (p *plan) addRelation(op *AddRelation) error {
 		if err := checkText("a locator", citation.Locator, maxSummaryRunes); err != nil {
 			return err
 		}
-		if slices.Contains(citations, citation) {
+		if seen[citation] {
 			continue
 		}
 		if err := p.cite(citation, true); err != nil {
 			return err
 		}
+		seen[citation] = true
 		citations = append(citations, citation)
 	}
 	id, err := NewID[RelationID]()

@@ -37,6 +37,18 @@ func (q *Queries) AdvancePage(ctx context.Context, arg AdvancePageParams) (int64
 	return result.RowsAffected()
 }
 
+const bumpVocabulary = `-- name: BumpVocabulary :exec
+
+UPDATE wikis SET vocabulary_version = vocabulary_version + 1 WHERE id = ?1
+`
+
+// Vocabulary
+// Lock the same wiki row as NextSeq before changing any definition.
+func (q *Queries) BumpVocabulary(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, bumpVocabulary, id)
+	return err
+}
+
 const countArchivedPages = `-- name: CountArchivedPages :one
 SELECT count(*) FROM pages WHERE wiki_id = ?1 AND archived_at IS NOT NULL
 `
@@ -222,23 +234,6 @@ func (q *Queries) DeletePageNames(ctx context.Context, arg DeletePageNamesParams
 	return err
 }
 
-const deletePageSearch = `-- name: DeletePageSearch :exec
-
-DELETE FROM page_search WHERE wiki_id = ?1 AND page_id = ?2
-`
-
-type DeletePageSearchParams struct {
-	WikiID string
-	PageID string
-}
-
-// Search. A page has at most one row in page_search, so the store deletes the old
-// row before it inserts the new one.
-func (q *Queries) DeletePageSearch(ctx context.Context, arg DeletePageSearchParams) error {
-	_, err := q.db.ExecContext(ctx, deletePageSearch, arg.WikiID, arg.PageID)
-	return err
-}
-
 const deletePageTags = `-- name: DeletePageTags :exec
 DELETE FROM page_tags WHERE wiki_id = ?1 AND page_id = ?2
 `
@@ -262,7 +257,7 @@ type DeleteRedirectParams struct {
 	Slug   string
 }
 
-// DeleteRedirect frees a slug that a page is about to take.
+// DeleteRedirect removes a redirect after installing the new owner.
 func (q *Queries) DeleteRedirect(ctx context.Context, arg DeleteRedirectParams) error {
 	_, err := q.db.ExecContext(ctx, deleteRedirect, arg.WikiID, arg.Slug)
 	return err
@@ -326,7 +321,7 @@ func (q *Queries) GetChangeByKey(ctx context.Context, arg GetChangeByKeyParams) 
 }
 
 const getPage = `-- name: GetPage :one
-SELECT id, wiki_id, slug, kind, current_revision, archived_at, created_at FROM pages WHERE wiki_id = ?1 AND id = ?2
+SELECT id, wiki_id, slug, kind, current_revision, archived_at, created_at, requires_page_id FROM pages WHERE wiki_id = ?1 AND id = ?2
 `
 
 type GetPageParams struct {
@@ -345,12 +340,13 @@ func (q *Queries) GetPage(ctx context.Context, arg GetPageParams) (Page, error) 
 		&i.CurrentRevision,
 		&i.ArchivedAt,
 		&i.CreatedAt,
+		&i.RequiresPageID,
 	)
 	return i, err
 }
 
 const getPageByExternalID = `-- name: GetPageByExternalID :one
-SELECT p.id, p.wiki_id, p.slug, p.kind, p.current_revision, p.archived_at, p.created_at FROM page_external_ids e
+SELECT p.id, p.wiki_id, p.slug, p.kind, p.current_revision, p.archived_at, p.created_at, p.requires_page_id FROM page_external_ids e
 JOIN pages p ON p.wiki_id = e.wiki_id AND p.id = e.page_id
 WHERE e.wiki_id = ?1 AND e.scheme = ?2 AND e.value = ?3
 `
@@ -372,12 +368,13 @@ func (q *Queries) GetPageByExternalID(ctx context.Context, arg GetPageByExternal
 		&i.CurrentRevision,
 		&i.ArchivedAt,
 		&i.CreatedAt,
+		&i.RequiresPageID,
 	)
 	return i, err
 }
 
 const getPageByRedirect = `-- name: GetPageByRedirect :one
-SELECT p.id, p.wiki_id, p.slug, p.kind, p.current_revision, p.archived_at, p.created_at FROM page_redirects d
+SELECT p.id, p.wiki_id, p.slug, p.kind, p.current_revision, p.archived_at, p.created_at, p.requires_page_id FROM page_redirects d
 JOIN pages p ON p.wiki_id = d.wiki_id AND p.id = d.page_id
 WHERE d.wiki_id = ?1 AND d.slug = ?2
 `
@@ -398,12 +395,13 @@ func (q *Queries) GetPageByRedirect(ctx context.Context, arg GetPageByRedirectPa
 		&i.CurrentRevision,
 		&i.ArchivedAt,
 		&i.CreatedAt,
+		&i.RequiresPageID,
 	)
 	return i, err
 }
 
 const getPageBySlug = `-- name: GetPageBySlug :one
-SELECT id, wiki_id, slug, kind, current_revision, archived_at, created_at FROM pages WHERE wiki_id = ?1 AND slug = ?2
+SELECT id, wiki_id, slug, kind, current_revision, archived_at, created_at, requires_page_id FROM pages WHERE wiki_id = ?1 AND slug = ?2
 `
 
 type GetPageBySlugParams struct {
@@ -422,11 +420,13 @@ func (q *Queries) GetPageBySlug(ctx context.Context, arg GetPageBySlugParams) (P
 		&i.CurrentRevision,
 		&i.ArchivedAt,
 		&i.CreatedAt,
+		&i.RequiresPageID,
 	)
 	return i, err
 }
 
 const getPassage = `-- name: GetPassage :one
+
 SELECT wiki_id, passage_key, document_key, locator, quote, prefix, suffix, external_ref, version, uri, created_change_id, updated_change_id FROM passages WHERE wiki_id = ?1 AND passage_key = ?2
 `
 
@@ -435,6 +435,7 @@ type GetPassageParams struct {
 	PassageKey string
 }
 
+// UpdatePassages uses UPDATE FROM in queries.go (unsupported by sqlc for SQLite).
 func (q *Queries) GetPassage(ctx context.Context, arg GetPassageParams) (Passage, error) {
 	row := q.db.QueryRowContext(ctx, getPassage, arg.WikiID, arg.PassageKey)
 	var i Passage
@@ -524,8 +525,6 @@ type GetSourceParams struct {
 	SourceKey string
 }
 
-// A source is a document. The key of a passage is a row of sources too, but
-// it is read through passages, so these three queries leave it out.
 func (q *Queries) GetSource(ctx context.Context, arg GetSourceParams) (Source, error) {
 	row := q.db.QueryRowContext(ctx, getSource, arg.WikiID, arg.SourceKey)
 	var i Source
@@ -544,7 +543,7 @@ func (q *Queries) GetSource(ctx context.Context, arg GetSourceParams) (Source, e
 }
 
 const getWiki = `-- name: GetWiki :one
-SELECT id, slug, name, last_seq, created_at FROM wikis WHERE id = ?1
+SELECT id, slug, name, last_seq, created_at, vocabulary_version FROM wikis WHERE id = ?1
 `
 
 func (q *Queries) GetWiki(ctx context.Context, id string) (Wiki, error) {
@@ -556,12 +555,13 @@ func (q *Queries) GetWiki(ctx context.Context, id string) (Wiki, error) {
 		&i.Name,
 		&i.LastSeq,
 		&i.CreatedAt,
+		&i.VocabularyVersion,
 	)
 	return i, err
 }
 
 const getWikiBySlug = `-- name: GetWikiBySlug :one
-SELECT id, slug, name, last_seq, created_at FROM wikis WHERE slug = ?1
+SELECT id, slug, name, last_seq, created_at, vocabulary_version FROM wikis WHERE slug = ?1
 `
 
 func (q *Queries) GetWikiBySlug(ctx context.Context, slug string) (Wiki, error) {
@@ -573,6 +573,7 @@ func (q *Queries) GetWikiBySlug(ctx context.Context, slug string) (Wiki, error) 
 		&i.Name,
 		&i.LastSeq,
 		&i.CreatedAt,
+		&i.VocabularyVersion,
 	)
 	return i, err
 }
@@ -703,9 +704,11 @@ func (q *Queries) InsertPageName(ctx context.Context, arg InsertPageNameParams) 
 	return err
 }
 
-const insertPageSearch = `-- name: InsertPageSearch :exec
-INSERT INTO page_search (names, summary, body, wiki_id, page_id)
-VALUES (?1, ?2, ?3, ?4, ?5)
+const insertPageSearch = `-- name: InsertPageSearch :execrows
+INSERT OR REPLACE INTO page_search (rowid, names, summary, body, wiki_id, page_id)
+SELECT search_id, ?1, ?2, ?3, k.wiki_id, k.page_id
+FROM page_search_keys k
+WHERE k.wiki_id = ?4 AND k.page_id = ?5
 `
 
 type InsertPageSearchParams struct {
@@ -716,16 +719,20 @@ type InsertPageSearchParams struct {
 	PageID  string
 }
 
-// names holds the title and aliases, and summary also holds the tags.
-func (q *Queries) InsertPageSearch(ctx context.Context, arg InsertPageSearchParams) error {
-	_, err := q.db.ExecContext(ctx, insertPageSearch,
+// Use the composite unique index to find the FTS row. A missing key
+// must fail the revision rather than allocate an unrelated rowid.
+func (q *Queries) InsertPageSearch(ctx context.Context, arg InsertPageSearchParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertPageSearch,
 		arg.Names,
 		arg.Summary,
 		arg.Body,
 		arg.WikiID,
 		arg.PageID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const insertPageTag = `-- name: InsertPageTag :exec
@@ -801,6 +808,44 @@ func (q *Queries) InsertPassageKey(ctx context.Context, arg InsertPassageKeyPara
 	return err
 }
 
+const insertPassageKeys = `-- name: InsertPassageKeys :exec
+INSERT INTO sources (wiki_id, source_key, title, uri, external_ref, version, metadata, created_change_id, updated_change_id)
+SELECT ?1, json_extract(j.value, '$.key'), '', '', '', '', NULL, ?2, ?2
+FROM (SELECT CAST(?3 AS TEXT) AS data) input, json_each(input.data) j
+`
+
+type InsertPassageKeysParams struct {
+	WikiID   string
+	ChangeID string
+	Records  string
+}
+
+// Register all the new keys before inserting their evidence.
+func (q *Queries) InsertPassageKeys(ctx context.Context, arg InsertPassageKeysParams) error {
+	_, err := q.db.ExecContext(ctx, insertPassageKeys, arg.WikiID, arg.ChangeID, arg.Records)
+	return err
+}
+
+const insertPassages = `-- name: InsertPassages :exec
+INSERT INTO passages (wiki_id, passage_key, document_key, locator, quote, prefix, suffix, external_ref, version, uri, created_change_id, updated_change_id)
+SELECT ?1, json_extract(j.value, '$.key'), json_extract(j.value, '$.source'), json_extract(j.value, '$.locator'),
+       coalesce(json_extract(j.value, '$.quote'), ''), coalesce(json_extract(j.value, '$.prefix'), ''), coalesce(json_extract(j.value, '$.suffix'), ''),
+       coalesce(json_extract(j.value, '$.external_ref'), ''), coalesce(json_extract(j.value, '$.version'), ''), coalesce(json_extract(j.value, '$.uri'), ''),
+       ?2, ?2
+FROM (SELECT CAST(?3 AS TEXT) AS data) input, json_each(input.data) j
+`
+
+type InsertPassagesParams struct {
+	WikiID   string
+	ChangeID string
+	Records  string
+}
+
+func (q *Queries) InsertPassages(ctx context.Context, arg InsertPassagesParams) error {
+	_, err := q.db.ExecContext(ctx, insertPassages, arg.WikiID, arg.ChangeID, arg.Records)
+	return err
+}
+
 const insertRelation = `-- name: InsertRelation :exec
 
 INSERT INTO relations (id, wiki_id, type, from_page_id, to_page_id, properties, valid_from, valid_to, note, created_change_id)
@@ -837,27 +882,21 @@ func (q *Queries) InsertRelation(ctx context.Context, arg InsertRelationParams) 
 	return err
 }
 
-const insertRelationCitation = `-- name: InsertRelationCitation :exec
+const insertRelationCitations = `-- name: InsertRelationCitations :exec
 INSERT INTO relation_citations (wiki_id, relation_id, ordinal, source_key, locator)
-VALUES (?1, ?2, ?3, ?4, ?5)
+SELECT ?1, ?2, j.key + 1,
+       json_extract(j.value, '$.source'), coalesce(json_extract(j.value, '$.locator'), '')
+FROM (SELECT CAST(?3 AS TEXT) AS data) input, json_each(input.data) j
 `
 
-type InsertRelationCitationParams struct {
+type InsertRelationCitationsParams struct {
 	WikiID     string
 	RelationID string
-	Ordinal    int64
-	SourceKey  string
-	Locator    string
+	Citations  string
 }
 
-func (q *Queries) InsertRelationCitation(ctx context.Context, arg InsertRelationCitationParams) error {
-	_, err := q.db.ExecContext(ctx, insertRelationCitation,
-		arg.WikiID,
-		arg.RelationID,
-		arg.Ordinal,
-		arg.SourceKey,
-		arg.Locator,
-	)
+func (q *Queries) InsertRelationCitations(ctx context.Context, arg InsertRelationCitationsParams) error {
+	_, err := q.db.ExecContext(ctx, insertRelationCitations, arg.WikiID, arg.RelationID, arg.Citations)
 	return err
 }
 
@@ -902,28 +941,26 @@ func (q *Queries) InsertRevision(ctx context.Context, arg InsertRevisionParams) 
 	return err
 }
 
-const insertRevisionCitation = `-- name: InsertRevisionCitation :exec
+const insertRevisionCitations = `-- name: InsertRevisionCitations :exec
 INSERT INTO revision_citations (wiki_id, page_id, number, ordinal, source_key, locator)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+SELECT ?1, ?2, ?3, j.key + 1,
+       json_extract(j.value, '$.source'), coalesce(json_extract(j.value, '$.locator'), '')
+FROM (SELECT CAST(?4 AS TEXT) AS data) input, json_each(input.data) j
 `
 
-type InsertRevisionCitationParams struct {
+type InsertRevisionCitationsParams struct {
 	WikiID    string
 	PageID    string
 	Number    int64
-	Ordinal   int64
-	SourceKey string
-	Locator   string
+	Citations string
 }
 
-func (q *Queries) InsertRevisionCitation(ctx context.Context, arg InsertRevisionCitationParams) error {
-	_, err := q.db.ExecContext(ctx, insertRevisionCitation,
+func (q *Queries) InsertRevisionCitations(ctx context.Context, arg InsertRevisionCitationsParams) error {
+	_, err := q.db.ExecContext(ctx, insertRevisionCitations,
 		arg.WikiID,
 		arg.PageID,
 		arg.Number,
-		arg.Ordinal,
-		arg.SourceKey,
-		arg.Locator,
+		arg.Citations,
 	)
 	return err
 }
@@ -1508,6 +1545,108 @@ func (q *Queries) ListPassages(ctx context.Context, arg ListPassagesParams) ([]P
 	return items, nil
 }
 
+const listPassagesByKey = `-- name: ListPassagesByKey :many
+SELECT wiki_id, passage_key, document_key, locator, quote, prefix, suffix, external_ref, version, uri, created_change_id, updated_change_id FROM passages
+WHERE wiki_id = ?1 AND passage_key IN (/*SLICE:keys*/?)
+`
+
+type ListPassagesByKeyParams struct {
+	WikiID string
+	Keys   []string
+}
+
+func (q *Queries) ListPassagesByKey(ctx context.Context, arg ListPassagesByKeyParams) ([]Passage, error) {
+	query := listPassagesByKey
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.WikiID)
+	if len(arg.Keys) > 0 {
+		for _, v := range arg.Keys {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:keys*/?", strings.Repeat(",?", len(arg.Keys))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:keys*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Passage
+	for rows.Next() {
+		var i Passage
+		if err := rows.Scan(
+			&i.WikiID,
+			&i.PassageKey,
+			&i.DocumentKey,
+			&i.Locator,
+			&i.Quote,
+			&i.Prefix,
+			&i.Suffix,
+			&i.ExternalRef,
+			&i.Version,
+			&i.Uri,
+			&i.CreatedChangeID,
+			&i.UpdatedChangeID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRegisteredKeys = `-- name: ListRegisteredKeys :many
+SELECT source_key FROM sources
+WHERE wiki_id = ?1 AND source_key IN (/*SLICE:keys*/?)
+`
+
+type ListRegisteredKeysParams struct {
+	WikiID string
+	Keys   []string
+}
+
+// Both documents and passages register a key in sources.
+func (q *Queries) ListRegisteredKeys(ctx context.Context, arg ListRegisteredKeysParams) ([]string, error) {
+	query := listRegisteredKeys
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.WikiID)
+	if len(arg.Keys) > 0 {
+		for _, v := range arg.Keys {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:keys*/?", strings.Repeat(",?", len(arg.Keys))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:keys*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var source_key string
+		if err := rows.Scan(&source_key); err != nil {
+			return nil, err
+		}
+		items = append(items, source_key)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRelationCitations = `-- name: ListRelationCitations :many
 SELECT relation_id, source_key, locator FROM relation_citations
 WHERE wiki_id = ?1 AND relation_id IN (/*SLICE:relation_ids*/?)
@@ -1766,6 +1905,61 @@ func (q *Queries) ListSources(ctx context.Context, arg ListSourcesParams) ([]Sou
 	return items, nil
 }
 
+const listSourcesByKey = `-- name: ListSourcesByKey :many
+SELECT s.wiki_id, s.source_key, s.title, s.uri, s.external_ref, s.version, s.metadata, s.created_change_id, s.updated_change_id FROM sources s
+WHERE s.wiki_id = ?1 AND s.source_key IN (/*SLICE:keys*/?)
+  AND NOT EXISTS (SELECT 1 FROM passages p WHERE p.wiki_id = s.wiki_id AND p.passage_key = s.source_key)
+`
+
+type ListSourcesByKeyParams struct {
+	WikiID string
+	Keys   []string
+}
+
+func (q *Queries) ListSourcesByKey(ctx context.Context, arg ListSourcesByKeyParams) ([]Source, error) {
+	query := listSourcesByKey
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.WikiID)
+	if len(arg.Keys) > 0 {
+		for _, v := range arg.Keys {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:keys*/?", strings.Repeat(",?", len(arg.Keys))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:keys*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Source
+	for rows.Next() {
+		var i Source
+		if err := rows.Scan(
+			&i.WikiID,
+			&i.SourceKey,
+			&i.Title,
+			&i.Uri,
+			&i.ExternalRef,
+			&i.Version,
+			&i.Metadata,
+			&i.CreatedChangeID,
+			&i.UpdatedChangeID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWantedPages = `-- name: ListWantedPages :many
 SELECT l.target_slug, count(*) AS linked_from, CAST(min(p.slug) AS TEXT) AS example
 FROM links l
@@ -1812,7 +2006,7 @@ func (q *Queries) ListWantedPages(ctx context.Context, arg ListWantedPagesParams
 }
 
 const listWikis = `-- name: ListWikis :many
-SELECT id, slug, name, last_seq, created_at FROM wikis WHERE slug > ?1 ORDER BY slug LIMIT ?2
+SELECT id, slug, name, last_seq, created_at, vocabulary_version FROM wikis WHERE slug > ?1 ORDER BY slug LIMIT ?2
 `
 
 type ListWikisParams struct {
@@ -1835,6 +2029,7 @@ func (q *Queries) ListWikis(ctx context.Context, arg ListWikisParams) ([]Wiki, e
 			&i.Name,
 			&i.LastSeq,
 			&i.CreatedAt,
+			&i.VocabularyVersion,
 		); err != nil {
 			return nil, err
 		}
@@ -1882,7 +2077,6 @@ func (q *Queries) PointLinksAt(ctx context.Context, arg PointLinksAtParams) erro
 }
 
 const putPageKind = `-- name: PutPageKind :exec
-
 INSERT INTO page_kinds (wiki_id, name, description, properties_schema)
 VALUES (?1, ?2, ?3, ?4)
 ON CONFLICT (wiki_id, name) DO UPDATE SET description = excluded.description, properties_schema = excluded.properties_schema
@@ -1895,7 +2089,6 @@ type PutPageKindParams struct {
 	PropertiesSchema *string
 }
 
-// Vocabulary
 func (q *Queries) PutPageKind(ctx context.Context, arg PutPageKindParams) error {
 	_, err := q.db.ExecContext(ctx, putPageKind,
 		arg.WikiID,
@@ -2037,44 +2230,4 @@ type SetPageSlugParams struct {
 func (q *Queries) SetPageSlug(ctx context.Context, arg SetPageSlugParams) error {
 	_, err := q.db.ExecContext(ctx, setPageSlug, arg.Slug, arg.WikiID, arg.ID)
 	return err
-}
-
-const updatePassage = `-- name: UpdatePassage :execrows
-UPDATE passages SET locator = ?1, quote = ?2, prefix = ?3, suffix = ?4,
-    external_ref = ?5, version = ?6, uri = ?7, updated_change_id = ?8
-WHERE wiki_id = ?9 AND passage_key = ?10
-`
-
-type UpdatePassageParams struct {
-	Locator     string
-	Quote       string
-	Prefix      string
-	Suffix      string
-	ExternalRef string
-	Version     string
-	Uri         string
-	ChangeID    string
-	WikiID      string
-	PassageKey  string
-}
-
-// UpdatePassage writes a passage as the caller merged it. The key and the
-// document stay as they are.
-func (q *Queries) UpdatePassage(ctx context.Context, arg UpdatePassageParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, updatePassage,
-		arg.Locator,
-		arg.Quote,
-		arg.Prefix,
-		arg.Suffix,
-		arg.ExternalRef,
-		arg.Version,
-		arg.Uri,
-		arg.ChangeID,
-		arg.WikiID,
-		arg.PassageKey,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
 }

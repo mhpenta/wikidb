@@ -118,7 +118,7 @@ func toWiki(row gen.Wiki) (wiki.Wiki, error) {
 		return wiki.Wiki{}, err
 	}
 	created, err := parseTime(row.CreatedAt)
-	return wiki.Wiki{ID: id, Slug: row.Slug, Name: row.Name, CreatedAt: created}, err
+	return wiki.Wiki{ID: id, Slug: row.Slug, Name: row.Name, LastSeq: row.LastSeq, VocabularyVersion: row.VocabularyVersion, CreatedAt: created}, err
 }
 
 func (s queries) CreateWiki(ctx context.Context, w wiki.Wiki) error {
@@ -213,6 +213,10 @@ func (s queries) ListChanges(ctx context.Context, w wiki.WikiID, after int64, li
 
 // Vocabulary
 
+func (s queries) BumpVocabulary(ctx context.Context, w wiki.WikiID) error {
+	return s.q.BumpVocabulary(ctx, w.String())
+}
+
 func (s queries) PutPageKind(ctx context.Context, w wiki.WikiID, kind wiki.PageKind) error {
 	return s.q.PutPageKind(ctx, gen.PutPageKindParams{
 		WikiID: w.String(), Name: kind.Name, Description: kind.Description, PropertiesSchema: optional(kind.PropertiesSchema),
@@ -273,7 +277,7 @@ func toPage(row gen.Page) (wiki.Page, error) {
 	if err != nil {
 		return wiki.Page{}, err
 	}
-	page := wiki.Page{ID: id, Slug: row.Slug, Kind: row.Kind, Revision: int(row.CurrentRevision), CreatedAt: created}
+	page := wiki.Page{ID: id, Slug: row.Slug, Kind: row.Kind, RequiresPageID: row.RequiresPageID != 0, Revision: int(row.CurrentRevision), CreatedAt: created}
 	if row.ArchivedAt != nil {
 		archived, err := parseTime(*row.ArchivedAt)
 		if err != nil {
@@ -461,10 +465,11 @@ func (s queries) ListBacklinks(ctx context.Context, w wiki.WikiID, page wiki.Pag
 }
 
 func (s queries) PutPageSearch(ctx context.Context, w wiki.WikiID, page wiki.PageID, names, summary, body string) error {
-	if err := s.q.DeletePageSearch(ctx, gen.DeletePageSearchParams{WikiID: w.String(), PageID: page.String()}); err != nil {
-		return err
+	n, err := s.q.InsertPageSearch(ctx, gen.InsertPageSearchParams{Names: names, Summary: summary, Body: body, WikiID: w.String(), PageID: page.String()})
+	if err == nil && n != 1 {
+		return fmt.Errorf("missing search key for page %s", page)
 	}
-	return s.q.InsertPageSearch(ctx, gen.InsertPageSearchParams{Names: names, Summary: summary, Body: body, WikiID: w.String(), PageID: page.String()})
+	return err
 }
 
 func (s queries) SearchPages(ctx context.Context, w wiki.WikiID, query string, filter wiki.PageFilter, limit, offset int) ([]wiki.SearchHit, error) {
@@ -548,15 +553,16 @@ func (s queries) ListHistory(ctx context.Context, w wiki.WikiID, page wiki.PageI
 }
 
 func (s queries) InsertRevisionCitations(ctx context.Context, w wiki.WikiID, page wiki.PageID, number int, citations []wiki.Citation) error {
-	for i, citation := range citations {
-		if err := s.q.InsertRevisionCitation(ctx, gen.InsertRevisionCitationParams{
-			WikiID: w.String(), PageID: page.String(), Number: int64(number), Ordinal: int64(i + 1),
-			SourceKey: citation.Source, Locator: citation.Locator,
-		}); err != nil {
-			return err
-		}
+	if len(citations) == 0 {
+		return nil
 	}
-	return nil
+	data, err := json.Marshal(citations)
+	if err != nil {
+		return err
+	}
+	return s.q.InsertRevisionCitations(ctx, gen.InsertRevisionCitationsParams{
+		WikiID: w.String(), PageID: page.String(), Number: int64(number), Citations: string(data),
+	})
 }
 
 func (s queries) ListRevisionCitations(ctx context.Context, w wiki.WikiID, page wiki.PageID, number int) ([]wiki.Citation, error) {
@@ -588,6 +594,26 @@ func (s queries) PutSource(ctx context.Context, w wiki.WikiID, source wiki.Sourc
 	return toSource(row)
 }
 
+func (s queries) ListRegisteredKeys(ctx context.Context, w wiki.WikiID, keys []string) ([]string, error) {
+	return s.q.ListRegisteredKeys(ctx, gen.ListRegisteredKeysParams{WikiID: w.String(), Keys: keys})
+}
+
+func (s queries) ListSourcesByKey(ctx context.Context, w wiki.WikiID, keys []string) ([]wiki.Source, error) {
+	rows, err := s.q.ListSourcesByKey(ctx, gen.ListSourcesByKeyParams{WikiID: w.String(), Keys: keys})
+	if err != nil {
+		return nil, err
+	}
+	return convert(rows, toSource)
+}
+
+func (s queries) ListPassagesByKey(ctx context.Context, w wiki.WikiID, keys []string) ([]wiki.PassageRecord, error) {
+	rows, err := s.q.ListPassagesByKey(ctx, gen.ListPassagesByKeyParams{WikiID: w.String(), Keys: keys})
+	if err != nil {
+		return nil, err
+	}
+	return convert(rows, toPassage)
+}
+
 func (s queries) GetSource(ctx context.Context, w wiki.WikiID, key string) (wiki.Source, error) {
 	row, err := s.q.GetSource(ctx, gen.GetSourceParams{WikiID: w.String(), SourceKey: key})
 	if err != nil {
@@ -613,25 +639,38 @@ func toPassage(row gen.Passage) (wiki.PassageRecord, error) {
 	}, nil
 }
 
-func (s queries) InsertPassage(ctx context.Context, w wiki.WikiID, passage wiki.PassageRecord, change wiki.ChangeID) error {
-	if err := s.q.InsertPassageKey(ctx, gen.InsertPassageKeyParams{WikiID: w.String(), PassageKey: passage.Key, ChangeID: change.String()}); err != nil {
+func (s queries) InsertPassages(ctx context.Context, w wiki.WikiID, passages []wiki.PassageRecord, change wiki.ChangeID) error {
+	data, err := json.Marshal(passages)
+	if err != nil {
 		return err
 	}
-	return s.q.InsertPassage(ctx, gen.InsertPassageParams{
-		WikiID: w.String(), PassageKey: passage.Key, DocumentKey: passage.Source, Locator: passage.Locator,
-		Quote: passage.Quote, Prefix: passage.Prefix, Suffix: passage.Suffix,
-		ExternalRef: passage.ExternalRef, Version: passage.Version, Uri: passage.URI, ChangeID: change.String(),
-	})
+	args := gen.InsertPassageKeysParams{WikiID: w.String(), ChangeID: change.String(), Records: string(data)}
+	if err := s.q.InsertPassageKeys(ctx, args); err != nil {
+		return err
+	}
+	return s.q.InsertPassages(ctx, gen.InsertPassagesParams(args))
 }
 
-func (s queries) UpdatePassage(ctx context.Context, w wiki.WikiID, passage wiki.PassageRecord, change wiki.ChangeID) error {
-	rows, err := s.q.UpdatePassage(ctx, gen.UpdatePassageParams{
-		WikiID: w.String(), PassageKey: passage.Key, Locator: passage.Locator,
-		Quote: passage.Quote, Prefix: passage.Prefix, Suffix: passage.Suffix,
-		ExternalRef: passage.ExternalRef, Version: passage.Version, Uri: passage.URI, ChangeID: change.String(),
-	})
-	if err == nil && rows == 0 {
-		return missing(sql.ErrNoRows, "passage %q", passage.Key)
+func (s queries) UpdatePassages(ctx context.Context, w wiki.WikiID, passages []wiki.PassageRecord, change wiki.ChangeID) error {
+	data, err := json.Marshal(passages)
+	if err != nil {
+		return err
+	}
+	// sqlc's SQLite grammar cannot parse UPDATE FROM.
+	const stmt = `UPDATE passages SET
+		locator = json_extract(j.value, '$.locator'), quote = coalesce(json_extract(j.value, '$.quote'), ''),
+		prefix = coalesce(json_extract(j.value, '$.prefix'), ''), suffix = coalesce(json_extract(j.value, '$.suffix'), ''),
+		external_ref = coalesce(json_extract(j.value, '$.external_ref'), ''), version = coalesce(json_extract(j.value, '$.version'), ''),
+		uri = coalesce(json_extract(j.value, '$.uri'), ''), updated_change_id = ?
+		FROM json_each(?) j
+		WHERE passages.wiki_id = ? AND passages.passage_key = json_extract(j.value, '$.key')`
+	result, err := s.db.ExecContext(ctx, stmt, change.String(), string(data), w.String())
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err == nil && rows != int64(len(passages)) {
+		return &wiki.Error{Code: wiki.CodeNotFound, Message: "a passage to update was not found"}
 	}
 	return err
 }
@@ -720,14 +759,16 @@ func (s queries) ListRelations(ctx context.Context, w wiki.WikiID, filter wiki.R
 }
 
 func (s queries) InsertRelationCitations(ctx context.Context, w wiki.WikiID, relation wiki.RelationID, citations []wiki.Citation) error {
-	for i, citation := range citations {
-		if err := s.q.InsertRelationCitation(ctx, gen.InsertRelationCitationParams{
-			WikiID: w.String(), RelationID: relation.String(), Ordinal: int64(i + 1), SourceKey: citation.Source, Locator: citation.Locator,
-		}); err != nil {
-			return err
-		}
+	if len(citations) == 0 {
+		return nil
 	}
-	return nil
+	data, err := json.Marshal(citations)
+	if err != nil {
+		return err
+	}
+	return s.q.InsertRelationCitations(ctx, gen.InsertRelationCitationsParams{
+		WikiID: w.String(), RelationID: relation.String(), Citations: string(data),
+	})
 }
 
 func (s queries) ListRelationCitations(ctx context.Context, w wiki.WikiID, relations []wiki.RelationID) (map[wiki.RelationID][]wiki.Citation, error) {

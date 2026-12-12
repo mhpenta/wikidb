@@ -327,6 +327,7 @@ func (b builder) history() tools.Tool {
 
 type editPageInput struct {
 	scope
+	ExpectedPageID   wiki.PageID `json:"expected_page_id,omitzero" jsonschema:"Send the page_id from wiki_read with each edit. Required when requires_page_id is true."`
 	Page             string      `json:"page" jsonschema:"The slug of the page."`
 	ExpectedRevision int         `json:"expected_revision" jsonschema:"The revision number the edits are based on, as wiki_read returned it."`
 	Edits            []wiki.Edit `json:"edits" jsonschema:"Applied in order, as one new revision. Each edit sets exactly one field."`
@@ -337,7 +338,7 @@ type editPageInput struct {
 
 func (b builder) editPage() tools.Tool {
 	return tools.NewTool("wiki_edit_page",
-		"Edit one existing page. Give the page, the revision number wiki_read returned, a reason, and the edits: append, replace_text, replace_section, or one of the set_ edits. They apply in order and make one new revision. Give an idempotency_key if you may need to retry the same request. If the page has changed since you read it, the call fails with a conflict that shows what changed, so you can make the edit again on the current revision. To create a page, or to change several things at once, use wiki_change.",
+		"Edit one existing page. Give the page, the page_id and revision number wiki_read returned, a reason, and the edits: append, replace_text, replace_section, or one of the set_ edits. They apply in order and make one new revision. Give an idempotency_key if you may need to retry the same request. If the page has changed since you read it, the call fails with a conflict that shows what changed, so you can make the edit again on the current revision. To create a page, or to change several things at once, use wiki_change.",
 		overrides,
 		func(ctx context.Context, input editPageInput) (wiki.ChangeResult, error) {
 			name, err := b.in(input.scope)
@@ -346,7 +347,7 @@ func (b builder) editPage() tools.Tool {
 			}
 			return b.service.Apply(ctx, name, wiki.Change{
 				Reason: input.Reason, IdempotencyKey: input.IdempotencyKey, DryRun: input.DryRun,
-				Operations: []wiki.Operation{{EditPage: &wiki.EditPage{Page: input.Page, ExpectedRevision: input.ExpectedRevision, Edits: input.Edits}}},
+				Operations: []wiki.Operation{{EditPage: &wiki.EditPage{Page: input.Page, ExpectedPageID: input.ExpectedPageID, ExpectedRevision: input.ExpectedRevision, Edits: input.Edits}}},
 			})
 		},
 		writing("Edit a page", "Editing a wiki page", false, tools.RiskLevelLow)...)

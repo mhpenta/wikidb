@@ -60,6 +60,7 @@ type Queries interface {
 	GetChangeByKey(ctx context.Context, w wiki.WikiID, idempotencyKey string) (ChangeRow, error)
 	ListChanges(ctx context.Context, w wiki.WikiID, after int64, limit int) ([]ChangeRow, error)
 
+	BumpVocabulary(ctx context.Context, w wiki.WikiID) error
 	PutPageKind(ctx context.Context, w wiki.WikiID, kind wiki.PageKind) error
 	ListPageKinds(ctx context.Context, w wiki.WikiID) ([]wiki.PageKind, error)
 	PutRelationType(ctx context.Context, w wiki.WikiID, relationType wiki.RelationType) error
@@ -116,17 +117,19 @@ type Queries interface {
 	// returns the source as it is now stored. It never replaces a uri, an
 	// external_ref or a version that is already set.
 	PutSource(ctx context.Context, w wiki.WikiID, source wiki.Source, change wiki.ChangeID) (wiki.Source, error)
+	// The registry contains both documents and passages.
+	ListRegisteredKeys(ctx context.Context, w wiki.WikiID, keys []string) ([]string, error)
+	ListSourcesByKey(ctx context.Context, w wiki.WikiID, keys []string) ([]wiki.Source, error)
+	ListPassagesByKey(ctx context.Context, w wiki.WikiID, keys []string) ([]wiki.PassageRecord, error)
 	// GetSource and ListSources return documents. The key of a passage is
 	// registered beside them, and neither returns it.
 	GetSource(ctx context.Context, w wiki.WikiID, key string) (wiki.Source, error)
 	ListSources(ctx context.Context, w wiki.WikiID, afterKey string, limit int) ([]wiki.Source, error)
 
-	// InsertPassage registers a new passage and its key. It fails if the key is
-	// already registered, as a source or as a passage.
-	InsertPassage(ctx context.Context, w wiki.WikiID, passage wiki.PassageRecord, change wiki.ChangeID) error
-	// UpdatePassage writes everything but the key and the source of a passage
-	// that exists.
-	UpdatePassage(ctx context.Context, w wiki.WikiID, passage wiki.PassageRecord, change wiki.ChangeID) error
+	// InsertPassages registers all keys before inserting evidence.
+	InsertPassages(ctx context.Context, w wiki.WikiID, passages []wiki.PassageRecord, change wiki.ChangeID) error
+	// UpdatePassages preserves each passage's key and parent document.
+	UpdatePassages(ctx context.Context, w wiki.WikiID, passages []wiki.PassageRecord, change wiki.ChangeID) error
 	GetPassage(ctx context.Context, w wiki.WikiID, key string) (wiki.PassageRecord, error)
 	ListPassages(ctx context.Context, w wiki.WikiID, source, afterKey string, limit int) ([]wiki.PassageRecord, error)
 

@@ -17,7 +17,7 @@ const (
 	conflictContext   = 2
 )
 
-// Apply makes a change to a wiki. It needs PermissionWrite.
+// Apply makes a change to a wiki. It needs PermissionWrite and PermissionRead.
 //
 // Either every operation is applied or none is. Apply works the whole change
 // out first, against the wiki as it stands: it resolves slugs to pages, applies
@@ -41,6 +41,10 @@ const (
 func (s *Service) Apply(ctx context.Context, wiki string, change Change) (ChangeResult, error) {
 	in, err := s.open(ctx, wiki, PermissionWrite)
 	if err != nil {
+		return ChangeResult{}, err
+	}
+	// Previews, conflicts, and even successful replays can disclose stored data.
+	if err := s.authorizer.Authorize(ctx, in.principal, in.wiki, PermissionRead); err != nil {
 		return ChangeResult{}, err
 	}
 	if err := change.Validate(); err != nil {
@@ -99,6 +103,9 @@ func (s *Service) Apply(ctx context.Context, wiki string, change Change) (Change
 	}
 	if prepared.ID, err = NewID[ChangeID](); err != nil {
 		return ChangeResult{}, err
+	}
+	if p.kinds != nil || p.types != nil {
+		prepared.ExpectedVocabulary = &in.wiki.VocabularyVersion
 	}
 	prepared.Principal = in.principal
 	prepared.Reason = change.Reason

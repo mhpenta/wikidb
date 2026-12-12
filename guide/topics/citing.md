@@ -34,7 +34,7 @@ A reader of that claim opens the passage, and still has the document. By convent
 
 ## An example, start to finish
 
-One `wiki_change` registers a filing, registers two passages in it, and cites each where it is used:
+One `wiki_change` registers a filing and two passages, then cites them. Use the page ID and revision from your own `wiki_read` in place of the example values.
 
 ```json
 {
@@ -50,7 +50,7 @@ One `wiki_change` registers a filing, registers two passages in it, and cites ea
       "uri": "https://example.com/h/3px"}},
     {"put_passage": {"key": "acme-10k-2025/debt-maturities", "source": "acme-10k-2025",
       "locator": "Note 7, Debt", "quote": "The term loan matures in March 2029."}},
-    {"edit_page": {"page": "companies/acme", "expected_revision": 4, "edits": [
+    {"edit_page": {"page": "companies/acme", "expected_page_id": "01943a9c-1c00-7000-8000-000000000001", "expected_revision": 4, "edits": [
       {"append": {"section": "Customers",
         "text": "One customer was 14% of 2025 revenue [@acme-10k-2025/customer-concentration]."}},
       {"append": {"section": "Debt",

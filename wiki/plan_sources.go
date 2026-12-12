@@ -45,7 +45,7 @@ func (p *plan) putSource(source Source) error {
 		return err
 	}
 	update := sourceUpdate{input: source, merged: source}
-	existing, err := p.store.Source(p.ctx, source.Key)
+	existing, err := p.source(source.Key)
 	switch {
 	case HasCode(err, CodeNotFound):
 		// The key is free unless it names a passage.
@@ -89,6 +89,9 @@ func (p *plan) source(key string) (Source, error) {
 	}
 	if source, ok := p.stored[key]; ok {
 		return source, nil
+	}
+	if p.lookedUp[key] {
+		return Source{}, &Error{Code: CodeNotFound, Message: fmt.Sprintf("source %q was not found", key)}
 	}
 	source, err := p.store.Source(p.ctx, key)
 	if err == nil {

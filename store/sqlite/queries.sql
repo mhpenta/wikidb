@@ -31,6 +31,10 @@ SELECT * FROM changes WHERE wiki_id = sqlc.arg(wiki_id) AND seq > sqlc.arg(after
 
 -- Vocabulary
 
+-- Lock the same wiki row as NextSeq before changing any definition.
+-- name: BumpVocabulary :exec
+UPDATE wikis SET vocabulary_version = vocabulary_version + 1 WHERE id = sqlc.arg(id);
+
 -- name: PutPageKind :exec
 INSERT INTO page_kinds (wiki_id, name, description, properties_schema)
 VALUES (sqlc.arg(wiki_id), sqlc.arg(name), sqlc.arg(description), sqlc.narg(properties_schema))
@@ -86,7 +90,7 @@ UPDATE pages SET archived_at = sqlc.narg(archived_at) WHERE wiki_id = sqlc.arg(w
 INSERT INTO page_redirects (wiki_id, slug, page_id) VALUES (sqlc.arg(wiki_id), sqlc.arg(slug), sqlc.arg(page_id))
 ON CONFLICT (wiki_id, slug) DO UPDATE SET page_id = excluded.page_id;
 
--- DeleteRedirect frees a slug that a page is about to take.
+-- DeleteRedirect removes a redirect after installing the new owner.
 -- name: DeleteRedirect :exec
 DELETE FROM page_redirects WHERE wiki_id = sqlc.arg(wiki_id) AND slug = sqlc.arg(slug);
 
@@ -164,16 +168,13 @@ WHERE l.wiki_id = sqlc.arg(wiki_id) AND l.to_page_id = CAST(sqlc.arg(page_id) AS
 ORDER BY p.slug
 LIMIT sqlc.arg(row_limit);
 
--- Search. A page has at most one row in page_search, so the store deletes the old
--- row before it inserts the new one.
-
--- name: DeletePageSearch :exec
-DELETE FROM page_search WHERE wiki_id = sqlc.arg(wiki_id) AND page_id = sqlc.arg(page_id);
-
--- names holds the title and aliases, and summary also holds the tags.
--- name: InsertPageSearch :exec
-INSERT INTO page_search (names, summary, body, wiki_id, page_id)
-VALUES (sqlc.arg(names), sqlc.arg(summary), sqlc.arg(body), sqlc.arg(wiki_id), sqlc.arg(page_id));
+-- Use the composite unique index to find the FTS row. A missing key
+-- must fail the revision rather than allocate an unrelated rowid.
+-- name: InsertPageSearch :execrows
+INSERT OR REPLACE INTO page_search (rowid, names, summary, body, wiki_id, page_id)
+SELECT search_id, sqlc.arg(names), sqlc.arg(summary), sqlc.arg(body), k.wiki_id, k.page_id
+FROM page_search_keys k
+WHERE k.wiki_id = sqlc.arg(wiki_id) AND k.page_id = sqlc.arg(page_id);
 
 -- SearchPages is written by hand in search.go, because sqlc cannot check a query
 -- that uses FTS5's MATCH, snippet and bm25.
@@ -196,9 +197,11 @@ WHERE r.wiki_id = sqlc.arg(wiki_id) AND r.page_id = sqlc.arg(page_id) AND r.numb
 ORDER BY r.number DESC
 LIMIT sqlc.arg(row_limit);
 
--- name: InsertRevisionCitation :exec
+-- name: InsertRevisionCitations :exec
 INSERT INTO revision_citations (wiki_id, page_id, number, ordinal, source_key, locator)
-VALUES (sqlc.arg(wiki_id), sqlc.arg(page_id), sqlc.arg(number), sqlc.arg(ordinal), sqlc.arg(source_key), sqlc.arg(locator));
+SELECT sqlc.arg(wiki_id), sqlc.arg(page_id), sqlc.arg(number), j.key + 1,
+       json_extract(j.value, '$.source'), coalesce(json_extract(j.value, '$.locator'), '')
+FROM (SELECT CAST(sqlc.arg(citations) AS TEXT) AS data) input, json_each(input.data) j;
 
 -- name: ListRevisionCitations :many
 SELECT source_key, locator FROM revision_citations
@@ -222,8 +225,20 @@ ON CONFLICT (wiki_id, source_key) DO UPDATE SET title = excluded.title,
     updated_change_id = excluded.updated_change_id
 RETURNING *;
 
--- A source is a document. The key of a passage is a row of sources too, but
--- it is read through passages, so these three queries leave it out.
+-- Both documents and passages register a key in sources.
+-- name: ListRegisteredKeys :many
+SELECT source_key FROM sources
+WHERE wiki_id = sqlc.arg(wiki_id) AND source_key IN (sqlc.slice('keys'));
+
+-- name: ListPassagesByKey :many
+SELECT * FROM passages
+WHERE wiki_id = sqlc.arg(wiki_id) AND passage_key IN (sqlc.slice('keys'));
+
+-- name: ListSourcesByKey :many
+SELECT s.* FROM sources s
+WHERE s.wiki_id = sqlc.arg(wiki_id) AND s.source_key IN (sqlc.slice('keys'))
+  AND NOT EXISTS (SELECT 1 FROM passages p WHERE p.wiki_id = s.wiki_id AND p.passage_key = s.source_key);
+
 -- name: GetSource :one
 SELECT s.* FROM sources s
 WHERE s.wiki_id = sqlc.arg(wiki_id) AND s.source_key = sqlc.arg(source_key)
@@ -249,12 +264,21 @@ INSERT INTO passages (wiki_id, passage_key, document_key, locator, quote, prefix
 VALUES (sqlc.arg(wiki_id), sqlc.arg(passage_key), sqlc.arg(document_key), sqlc.arg(locator), sqlc.arg(quote), sqlc.arg(prefix), sqlc.arg(suffix),
         sqlc.arg(external_ref), sqlc.arg(version), sqlc.arg(uri), sqlc.arg(change_id), sqlc.arg(change_id));
 
--- UpdatePassage writes a passage as the caller merged it. The key and the
--- document stay as they are.
--- name: UpdatePassage :execrows
-UPDATE passages SET locator = sqlc.arg(locator), quote = sqlc.arg(quote), prefix = sqlc.arg(prefix), suffix = sqlc.arg(suffix),
-    external_ref = sqlc.arg(external_ref), version = sqlc.arg(version), uri = sqlc.arg(uri), updated_change_id = sqlc.arg(change_id)
-WHERE wiki_id = sqlc.arg(wiki_id) AND passage_key = sqlc.arg(passage_key);
+-- Register all the new keys before inserting their evidence.
+-- name: InsertPassageKeys :exec
+INSERT INTO sources (wiki_id, source_key, title, uri, external_ref, version, metadata, created_change_id, updated_change_id)
+SELECT sqlc.arg(wiki_id), json_extract(j.value, '$.key'), '', '', '', '', NULL, sqlc.arg(change_id), sqlc.arg(change_id)
+FROM (SELECT CAST(sqlc.arg(records) AS TEXT) AS data) input, json_each(input.data) j;
+
+-- name: InsertPassages :exec
+INSERT INTO passages (wiki_id, passage_key, document_key, locator, quote, prefix, suffix, external_ref, version, uri, created_change_id, updated_change_id)
+SELECT sqlc.arg(wiki_id), json_extract(j.value, '$.key'), json_extract(j.value, '$.source'), json_extract(j.value, '$.locator'),
+       coalesce(json_extract(j.value, '$.quote'), ''), coalesce(json_extract(j.value, '$.prefix'), ''), coalesce(json_extract(j.value, '$.suffix'), ''),
+       coalesce(json_extract(j.value, '$.external_ref'), ''), coalesce(json_extract(j.value, '$.version'), ''), coalesce(json_extract(j.value, '$.uri'), ''),
+       sqlc.arg(change_id), sqlc.arg(change_id)
+FROM (SELECT CAST(sqlc.arg(records) AS TEXT) AS data) input, json_each(input.data) j;
+
+-- UpdatePassages uses UPDATE FROM in queries.go (unsupported by sqlc for SQLite).
 
 -- name: GetPassage :one
 SELECT * FROM passages WHERE wiki_id = sqlc.arg(wiki_id) AND passage_key = sqlc.arg(passage_key);
@@ -308,9 +332,11 @@ WHERE r.wiki_id = sqlc.arg(wiki_id)
 ORDER BY r.id
 LIMIT sqlc.arg(row_limit);
 
--- name: InsertRelationCitation :exec
+-- name: InsertRelationCitations :exec
 INSERT INTO relation_citations (wiki_id, relation_id, ordinal, source_key, locator)
-VALUES (sqlc.arg(wiki_id), sqlc.arg(relation_id), sqlc.arg(ordinal), sqlc.arg(source_key), sqlc.arg(locator));
+SELECT sqlc.arg(wiki_id), sqlc.arg(relation_id), j.key + 1,
+       json_extract(j.value, '$.source'), coalesce(json_extract(j.value, '$.locator'), '')
+FROM (SELECT CAST(sqlc.arg(citations) AS TEXT) AS data) input, json_each(input.data) j;
 
 -- name: ListRelationCitations :many
 SELECT relation_id, source_key, locator FROM relation_citations

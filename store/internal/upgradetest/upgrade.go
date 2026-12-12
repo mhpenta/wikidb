@@ -132,7 +132,39 @@ func SeedFirstSchema(ctx context.Context, q engine.Queries) error {
 	if err := q.InsertRelation(ctx, w, wiki.Relation{ID: relation, Type: "owns", From: acme, To: field, Created: third}); err != nil {
 		return err
 	}
-	return q.InsertRelationCitations(ctx, w, relation, []wiki.Citation{{Source: oldSource, Locator: "p. 34"}})
+	if err := q.InsertRelationCitations(ctx, w, relation, []wiki.Citation{{Source: oldSource, Locator: "p. 34"}}); err != nil {
+		return err
+	}
+
+	// Simulate a legacy replacement whose old redirect no longer exists.
+	_, err = change("Move the field", wiki.ChangeResult{Pages: []wiki.PageResult{{Slug: "assets/moved", MovedFrom: "assets/north-field", Revision: 1}}})
+	if err != nil {
+		return err
+	}
+	if err := q.SetPageSlug(ctx, w, field, "assets/moved"); err != nil {
+		return err
+	}
+	if err := q.PutRedirect(ctx, w, "assets/north-field", field); err != nil {
+		return err
+	}
+	fifth, err := change("Replace the field", wiki.ChangeResult{
+		Pages:    []wiki.PageResult{{Slug: "assets/north-field", Created: true, Revision: 1}},
+		Warnings: []wiki.Warning{{Code: "redirect_replaced", Page: "assets/north-field"}},
+	})
+	if err != nil {
+		return err
+	}
+	if err := q.DeleteRedirect(ctx, w, "assets/north-field"); err != nil {
+		return err
+	}
+	replacement := newID[wiki.PageID]()
+	if err := q.InsertPage(ctx, w, wiki.NewPage{ID: replacement, Slug: "assets/north-field", Kind: "asset"}, created); err != nil {
+		return err
+	}
+	if err := q.PointLinksAt(ctx, w, "assets/north-field", replacement); err != nil {
+		return err
+	}
+	return revise(fifth, replacement, 1, wiki.Content{Title: "New field", Body: "Replacement."}, nil, nil)
 }
 
 // Upgraded checks a store that was seeded by SeedFirstSchema and then
@@ -199,11 +231,21 @@ func Upgraded(t *testing.T, store wiki.Store) {
 		}
 	}
 	old("after the upgrade")
+	replacement, err := ws.PageBySlug(ctx, "assets/north-field")
+	if err != nil || !replacement.RequiresPageID {
+		t.Fatalf("lost legacy redirect replacement: %+v, %v", replacement, err)
+	}
+	for _, term := range []string{"offshore", "replacement", "sells"} {
+		hits, err := ws.Search(ctx, term, wiki.PageFilter{}, wiki.ListRequest{})
+		if err != nil || len(hits.Items) != 1 {
+			t.Errorf("search for %q after migration: %+v, %v", term, hits, err)
+		}
+	}
 	if current := read(wiki.ReadRequest{}); current.Revision != 2 || current.Body != oldBody || len(current.Relations) != 1 || len(current.WantedLinks) != 0 {
 		t.Errorf("the current page after the upgrade: %+v", current)
 	}
 	feed, err := service.Changes(ctx, oldWiki, 0, 10)
-	if err != nil || len(feed.Changes) != 3 || feed.Changes[0].Reason != "Seed the wiki" || !slices.Equal(feed.Changes[0].Sources, []string{oldSource}) {
+	if err != nil || len(feed.Changes) != 5 || feed.Changes[0].Reason != "Seed the wiki" || !slices.Equal(feed.Changes[0].Sources, []string{oldSource}) {
 		t.Errorf("the old change feed: %+v, %v", feed, err)
 	}
 	if none, err := service.Passages(ctx, oldWiki, oldSource, wiki.ListRequest{}); err != nil || len(none.Items) != 0 {

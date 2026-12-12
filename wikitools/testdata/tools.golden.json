@@ -226,7 +226,7 @@
   {
     "name": "wiki_edit_page",
     "group": "write",
-    "description": "Edit one existing page. Give the page, the revision number wiki_read returned, a reason, and the edits: append, replace_text, replace_section, or one of the set_ edits. They apply in order and make one new revision. Give an idempotency_key if you may need to retry the same request. If the page has changed since you read it, the call fails with a conflict that shows what changed, so you can make the edit again on the current revision. To create a page, or to change several things at once, use wiki_change.",
+    "description": "Edit one existing page. Give the page, the page_id and revision number wiki_read returned, a reason, and the edits: append, replace_text, replace_section, or one of the set_ edits. They apply in order and make one new revision. Give an idempotency_key if you may need to retry the same request. If the page has changed since you read it, the call fails with a conflict that shows what changed, so you can make the edit again on the current revision. To create a page, or to change several things at once, use wiki_change.",
     "annotations": {
       "title": "Edit a page",
       "read_only_hint": false,
@@ -272,7 +272,7 @@
                 "description": "Replace everything under one heading.",
                 "properties": {
                   "content": {
-                    "description": "The new text under the heading, up to the next heading of the same or a higher level. The heading line itself stays.",
+                    "description": "The new text under the heading (an empty string clears it), up to the next heading of the same or a higher level. The heading line itself stays.",
                     "type": "string"
                   },
                   "heading": {
@@ -291,7 +291,7 @@
                 "description": "Swap one exact piece of body text.",
                 "properties": {
                   "new": {
-                    "description": "The text to put in its place.",
+                    "description": "The text to put in its place. Use an empty string to delete it.",
                     "type": "string"
                   },
                   "old": {
@@ -342,6 +342,10 @@
             "type": "object"
           },
           "type": "array"
+        },
+        "expected_page_id": {
+          "description": "Send the page_id from wiki_read with each edit. Required when requires_page_id is true.",
+          "type": "string"
         },
         "expected_revision": {
           "description": "The revision number the edits are based on, as wiki_read returned it.",
@@ -586,7 +590,7 @@
                           "description": "Replace everything under one heading.",
                           "properties": {
                             "content": {
-                              "description": "The new text under the heading, up to the next heading of the same or a higher level. The heading line itself stays.",
+                              "description": "The new text under the heading (an empty string clears it), up to the next heading of the same or a higher level. The heading line itself stays.",
                               "type": "string"
                             },
                             "heading": {
@@ -605,7 +609,7 @@
                           "description": "Swap one exact piece of body text.",
                           "properties": {
                             "new": {
-                              "description": "The text to put in its place.",
+                              "description": "The text to put in its place. Use an empty string to delete it.",
                               "type": "string"
                             },
                             "old": {
@@ -656,6 +660,10 @@
                       "type": "object"
                     },
                     "type": "array"
+                  },
+                  "expected_page_id": {
+                    "description": "Send the page_id from wiki_read with each edit. Required when requires_page_id is true.",
+                    "type": "string"
                   },
                   "expected_revision": {
                     "description": "The revision number the edits are based on, as wiki_read returned it. If the page has moved on, the change fails with a conflict.",

@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"io/fs"
 	"path/filepath"
 	"strings"
@@ -155,9 +156,10 @@ func createPage(ctx context.Context, q *gen.Queries, wiki string, p page) (strin
 			return "", err
 		}
 	}
-	return id, q.InsertPageSearch(ctx, gen.InsertPageSearchParams{
+	_, err = q.InsertPageSearch(ctx, gen.InsertPageSearchParams{
 		Names: strings.Join(append([]string{p.title}, p.aliases...), "\n"), Summary: p.summary, Body: p.body, WikiID: wiki, PageID: id,
 	})
+	return id, err
 }
 
 func (f *fixture) page(wiki string, p page) string {
@@ -349,7 +351,11 @@ func TestRelations(t *testing.T) {
 			if err := q.InsertRelation(ctx, params); err != nil {
 				return err
 			}
-			return q.InsertRelationCitation(ctx, gen.InsertRelationCitationParams{WikiID: wiki, RelationID: id, Ordinal: 1, SourceKey: source, Locator: "p. 34"})
+			data, err := json.Marshal([]map[string]string{{"source": source, "locator": "p. 34"}})
+			if err != nil {
+				return err
+			}
+			return q.InsertRelationCitations(ctx, gen.InsertRelationCitationsParams{WikiID: wiki, RelationID: id, Citations: string(data)})
 		})
 	}
 

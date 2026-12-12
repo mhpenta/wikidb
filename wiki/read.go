@@ -36,6 +36,10 @@ type ReadRequest struct {
 
 // PageView is a page with what an agent needs to understand it and edit it.
 type PageView struct {
+	// PageID is stable across moves. Send it as expected_page_id on edits.
+	PageID         PageID `json:"page_id"`
+	RequiresPageID bool   `json:"requires_page_id,omitempty"`
+
 	Slug string `json:"slug"`
 	// RedirectedFrom is the slug that was asked for, when a redirect led here.
 	RedirectedFrom string       `json:"redirected_from,omitempty"`
@@ -104,8 +108,25 @@ func (s *Service) Read(ctx context.Context, wiki string, request ReadRequest) (P
 	if err != nil {
 		return PageView{}, err
 	}
+	// Each change advances LastSeq atomically with its revisions and graph.
+	// Bracket the complete view, including relation labels, with both counters.
+	for range 3 {
+		view, readErr := s.readPage(ctx, in.store, request)
+		current, err := s.store.Wiki(ctx, in.wiki.ID)
+		if err != nil {
+			return PageView{}, err
+		}
+		if current.LastSeq == in.wiki.LastSeq && current.VocabularyVersion == in.wiki.VocabularyVersion {
+			return view, readErr
+		}
+		in.wiki = current
+	}
+	return PageView{}, &Error{Code: CodeConflict, Message: "the wiki changed repeatedly during the read. Retry the request"}
+}
+
+func (s *Service) readPage(ctx context.Context, store WikiStore, request ReadRequest) (PageView, error) {
 	asked := strings.TrimSpace(request.Page)
-	page, err := findPage(ctx, in.store, asked)
+	page, err := findPage(ctx, store, asked)
 	if err != nil {
 		return PageView{}, err
 	}
@@ -113,11 +134,12 @@ func (s *Service) Read(ctx context.Context, wiki string, request ReadRequest) (P
 	if number == 0 {
 		number = page.Revision
 	}
-	revision, err := loadRevision(ctx, in.store, page, number)
+	revision, err := loadRevision(ctx, store, page, number)
 	if err != nil {
 		return PageView{}, err
 	}
 	view := PageView{
+		PageID: page.ID, RequiresPageID: page.RequiresPageID,
 		Slug: page.Slug, Kind: page.Kind, ExternalIDs: page.ExternalIDs, Archived: page.ArchivedAt != nil,
 		Revision: number, CurrentRevision: page.Revision, RevisionCreatedAt: revision.CreatedAt,
 		Title: revision.Title, Summary: revision.Summary, Aliases: revision.Aliases, Properties: revision.Properties, Tags: revision.Tags,
@@ -144,7 +166,7 @@ func (s *Service) Read(ctx context.Context, wiki string, request ReadRequest) (P
 
 	var keys []string
 	if section == "" && !view.Truncated {
-		cited, err := in.store.Citations(ctx, page.ID, number)
+		cited, err := store.Citations(ctx, page.ID, number)
 		if err != nil {
 			return PageView{}, err
 		}
@@ -156,35 +178,14 @@ func (s *Service) Read(ctx context.Context, wiki string, request ReadRequest) (P
 			keys = append(keys, citation.Key)
 		}
 	}
-	// A cited passage is listed, and so is its source, once.
-	seen := make(map[string]bool, min(len(keys), readSources))
-	for _, key := range keys {
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		source, passage, err := evidence(ctx, in.store, key)
-		if err != nil {
-			return PageView{}, err
-		}
-		listed := passage != nil && seen[source.Key]
-		if len(view.Passages) == readSources && passage != nil || len(view.Sources) == readSources && !listed {
-			view.SourcesTruncated = true
-			break
-		}
-		if passage != nil {
-			view.Passages = append(view.Passages, *passage)
-		}
-		if !listed {
-			seen[source.Key] = true
-			view.Sources = append(view.Sources, source)
-		}
+	if err := view.addEvidence(ctx, store, keys); err != nil {
+		return PageView{}, err
 	}
 	if number != page.Revision {
 		return view, nil
 	}
 
-	links, err := in.store.Links(ctx, page.ID)
+	links, err := store.Links(ctx, page.ID)
 	if err != nil {
 		return PageView{}, err
 	}
@@ -193,18 +194,18 @@ func (s *Service) Read(ctx context.Context, wiki string, request ReadRequest) (P
 			view.WantedLinks = append(view.WantedLinks, link.Target)
 		}
 	}
-	relations, err := in.store.Relations(ctx, RelationFilter{Page: page.ID}, ListRequest{Limit: readRelations})
+	relations, err := store.Relations(ctx, RelationFilter{Page: page.ID}, ListRequest{Limit: readRelations})
 	if err != nil {
 		return PageView{}, err
 	}
-	if view.Relations, err = viewRelations(ctx, in.store, relations.Items, page.ID); err != nil {
+	if view.Relations, err = viewRelations(ctx, store, relations.Items, page.ID); err != nil {
 		return PageView{}, err
 	}
 	view.RelationsNext = relations.NextCursor
-	if view.BacklinkCount, err = in.store.CountBacklinks(ctx, page.ID); err != nil {
+	if view.BacklinkCount, err = store.CountBacklinks(ctx, page.ID); err != nil {
 		return PageView{}, err
 	}
-	backlinks, err := in.store.Backlinks(ctx, page.ID, ListRequest{Limit: readBacklinks})
+	backlinks, err := store.Backlinks(ctx, page.ID, ListRequest{Limit: readBacklinks})
 	if err != nil {
 		return PageView{}, err
 	}

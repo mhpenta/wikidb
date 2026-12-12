@@ -27,6 +27,10 @@ type plan struct {
 	// left holds the slugs that pages moved away from in this change. Each will
 	// redirect to its page, so it still names that page here.
 	left map[string]*draft
+	// The original owners of redirects replaced in this change, and a cache
+	// of link destinations used only once all moves have been planned.
+	reused  map[string]PageID
+	targets map[string]PageID
 	// claimed holds the external IDs given to new pages in this change.
 	claimed map[string]string
 	moves   []PageMove
@@ -35,6 +39,7 @@ type plan struct {
 	sources     map[string]sourceUpdate
 	sourceOrder []string
 	stored      map[string]Source
+	lookedUp    map[string]bool // includes keys absent from the database
 	resolved    map[Citation]bool
 	// passages are those the change puts, and storedPassages those read from
 	// the wiki. uris are the links the change repairs.
@@ -62,13 +67,30 @@ func newPlan(ctx context.Context, service *Service, store WikiStore) *plan {
 	return &plan{
 		ctx: ctx, service: service, store: store,
 		byID: map[PageID]*draft{}, left: map[string]*draft{}, claimed: map[string]string{},
-		sources: map[string]sourceUpdate{}, stored: map[string]Source{}, resolved: map[Citation]bool{},
+		reused: map[string]PageID{}, targets: map[string]PageID{},
+		sources: map[string]sourceUpdate{}, stored: map[string]Source{}, lookedUp: map[string]bool{}, resolved: map[Citation]bool{},
 		passages: map[string]passageUpdate{}, storedPassages: map[string]PassageRecord{},
 		ending: map[RelationID]bool{}, ended: map[RelationID]Relation{}, listed: map[string][]Relation{},
 	}
 }
 
 func (p *plan) prepare(operations []Operation) (PreparedChange, error) {
+	// Registration keys are known before planning. Load only committed
+	// records here. Pending operations still become visible in input order.
+	var keys []string
+	for _, op := range operations {
+		switch {
+		case op.PutSource != nil:
+			keys = append(keys, op.PutSource.Key)
+		case op.PutPassage != nil:
+			keys = append(keys, op.PutPassage.Key, op.PutPassage.Source)
+		case op.SetPassageURI != nil:
+			keys = append(keys, op.SetPassageURI.Passage)
+		}
+	}
+	if err := p.preload(keys); err != nil {
+		return PreparedChange{}, err
+	}
 	for i, operation := range operations {
 		if err := p.apply(operation); err != nil {
 			return PreparedChange{}, located(err, i, operation.Kind(), len(operations))
@@ -133,7 +155,7 @@ func (p *plan) finish() (PreparedChange, error) {
 				expect.Revision = revision
 				expect.Archived = &wasArchived
 			}
-			if d.slug != d.first {
+			if d.content != nil || d.slug != d.first {
 				expect.Slug = d.first
 			}
 			if d.archived != wasArchived {

@@ -10,10 +10,10 @@ A wiki drifts: subjects get two pages, links point at pages nobody wrote, pages 
 
 **Two pages for one subject.** Choose the page to keep. Move what is worth keeping into it with edits, end the other page's relations and add them again on the kept page, then archive the other page. Do it in one change, so readers never see half of it.
 
-**Moving a page** gives it a new slug. The old slug keeps working as a redirect, so links do not break. A slug freed by a move can be given to another page only in a later change.
+**Moving a page** gives it a new slug. The old slug keeps working as a redirect, so links do not break. A slug freed by a move can be given to another page only in a later change. Reusing it redirects old links to the new owner. From then on, edits to the new owner require its `expected_page_id`, even if it moves again.
 
 **Archiving** hides a page from lists and search and keeps its history. The result warns when other pages still link to it or it still has current relations.
 
 **Check before a large change.** Set `dry_run` on `wiki_change`. Nothing is written, and the result's `preview` shows a diff of each page and the relations that would be added and ended, beside the warnings. Read it before you make the change, and show it to whoever has to approve a rewrite.
 
-**Work on what you have read.** Reorganizing rewrites other writers' work. Read each page first, base every edit on the revision you read, and when an edit conflicts, read what changed before trying again.
+**Work on what you have read.** Reorganizing rewrites other writers' work. Read each page first, send the page ID and revision you read with each edit, and when an edit conflicts, read what changed before trying again.

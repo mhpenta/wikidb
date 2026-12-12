@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/mhpenta/wikidb/wiki"
@@ -25,7 +26,7 @@ func (s *wikiStore) Commit(ctx context.Context, change wiki.PreparedChange) (wik
 	}
 	var result wiki.ChangeResult
 	err := s.db.backend.WithTx(ctx, func(q Queries) error {
-		c := &commit{ctx: ctx, q: q, wiki: s.id, change: change, sources: map[string]bool{}}
+		c := &commit{ctx: ctx, q: q, wiki: s.id, change: change}
 		var err error
 		result, err = c.run()
 		return err
@@ -171,9 +172,9 @@ type commit struct {
 	q      Queries
 	wiki   wiki.WikiID
 	change wiki.PreparedChange
-	// sources are the keys already known to be registered, as a source or as a
-	// passage.
-	sources map[string]bool
+	// Committed evidence used for merging this change's registrations.
+	documents map[string]wiki.Source
+	passages  map[string]wiki.PassageRecord
 }
 
 func (c *commit) run() (wiki.ChangeResult, error) {
@@ -197,6 +198,19 @@ func (c *commit) run() (wiki.ChangeResult, error) {
 		}
 	}
 
+	// Definition writes lock the same row as NextSeq. Check after replay
+	// so an already committed request remains safe to retry indefinitely.
+	if expected := c.change.ExpectedVocabulary; expected != nil {
+		current, err := c.q.GetWiki(c.ctx, c.wiki)
+		if err != nil {
+			return wiki.ChangeResult{}, err
+		}
+		if current.VocabularyVersion != *expected {
+			return wiki.ChangeResult{}, &wiki.Error{Code: wiki.CodeConflict,
+				Message: "page kinds or relation types changed during validation. Review the definitions and retry"}
+		}
+	}
+
 	result := c.change.Result
 	result.Change, result.Seq, result.DryRun, result.Replayed = c.change.ID, seq, false, false
 	encoded, err := json.Marshal(result)
@@ -214,7 +228,7 @@ func (c *commit) run() (wiki.ChangeResult, error) {
 	// anything that cites them. New pages and moves come before revisions, so a
 	// link written in this change finds the page that now has the slug.
 	for _, step := range []func() error{
-		c.putSources, c.putPassages, c.setPassageURIs,
+		c.loadRegistrations, c.putSources, c.putPassages, c.setPassageURIs, c.checkCited,
 		c.checkExpectations, c.createPages, c.movePages, c.writeRevisions, c.archivePages, c.addRelations, c.endRelations,
 	} {
 		if err := step(); err != nil {
@@ -224,20 +238,39 @@ func (c *commit) run() (wiki.ChangeResult, error) {
 	return result, nil
 }
 
+// Load existing records under the wiki lock. A missing record in either
+// map is authoritative for this transaction.
+func (c *commit) loadRegistrations() error {
+	var keys []string
+	for _, source := range c.change.Sources {
+		keys = append(keys, source.Key)
+	}
+	for _, passage := range c.change.Passages {
+		keys = append(keys, passage.Key, passage.Source)
+	}
+	for _, repair := range c.change.PassageURIs {
+		keys = append(keys, repair.Passage)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	var err error
+	c.documents, c.passages, err = lookupEvidence(c.ctx, c.q, c.wiki, unique(keys))
+	return err
+}
+
 func (c *commit) putSources() error {
 	for _, source := range c.change.Sources {
 		if source.Key == "" || source.Title == "" {
 			return invalid("a source needs a key and a title")
 		}
 		// A key that names a passage cannot come to name a document.
-		if passage, err := c.q.GetPassage(c.ctx, c.wiki, source.Key); err == nil {
+		if passage, ok := c.passages[source.Key]; ok {
 			return &wiki.Error{
 				Code:    wiki.CodeSourceMismatch,
 				Message: fmt.Sprintf("the key %q names a passage of the source %q, and cannot name a source", source.Key, passage.Source),
 				Details: map[string]any{"passage": source.Key, "stored": passage},
 			}
-		} else if !notFound(err) {
-			return err
 		}
 		stored, err := c.q.PutSource(c.ctx, c.wiki, source, c.change.ID)
 		if err != nil {
@@ -249,7 +282,7 @@ func (c *commit) putSources() error {
 		if _, err := stored.Merge(source); err != nil {
 			return err
 		}
-		c.sources[source.Key] = true
+		c.documents[source.Key] = stored
 	}
 	return nil
 }
@@ -257,45 +290,35 @@ func (c *commit) putSources() error {
 // putPassages registers passages. The wiki is held for writing, so what is
 // checked here stays true until the change commits.
 func (c *commit) putPassages() error {
+	var inserts, updates []wiki.PassageRecord
 	for _, passage := range c.change.Passages {
 		// A passage belongs to a document that is registered.
-		if _, err := c.q.GetSource(c.ctx, c.wiki, passage.Source); notFound(err) {
-			if parent, err := c.q.GetPassage(c.ctx, c.wiki, passage.Source); err == nil {
+		if _, ok := c.documents[passage.Source]; !ok {
+			if parent, ok := c.passages[passage.Source]; ok {
 				return &wiki.Error{
 					Code:    wiki.CodeValidationFailed,
 					Message: fmt.Sprintf("passage %q cannot be part of %q, which is itself a passage of the source %q", passage.Key, parent.Key, parent.Source),
 					Details: map[string]any{"passage": passage.Key, "source": parent.Source},
 				}
-			} else if !notFound(err) {
-				return err
 			}
 			return &wiki.Error{
 				Code:    wiki.CodeUnknownSource,
 				Message: fmt.Sprintf("passage %q is in the source %q, and no source has that key", passage.Key, passage.Source),
 				Details: map[string]any{"passage": passage.Key, "source": passage.Source},
 			}
-		} else if err != nil {
-			return err
 		}
-		stored, err := c.q.GetPassage(c.ctx, c.wiki, passage.Key)
-		switch {
-		case notFound(err):
-			// The key must be free. One that names a document stays a document.
-			if document, err := c.q.GetSource(c.ctx, c.wiki, passage.Key); err == nil {
+		stored, exists := c.passages[passage.Key]
+		if !exists {
+			if document, ok := c.documents[passage.Key]; ok {
 				return &wiki.Error{
 					Code:    wiki.CodeSourceMismatch,
 					Message: fmt.Sprintf("the key %q names a source, and cannot name a passage", passage.Key),
 					Details: map[string]any{"source": passage.Key, "stored": document},
 				}
-			} else if !notFound(err) {
-				return err
 			}
-			if err := c.q.InsertPassage(c.ctx, c.wiki, passage, c.change.ID); err != nil {
-				return err
-			}
-		case err != nil:
-			return err
-		default:
+			inserts = append(inserts, passage)
+			c.passages[passage.Key] = passage
+		} else {
 			// The key already names evidence. A put may add to what identifies
 			// it, and never changes it.
 			merged, err := stored.Merge(passage)
@@ -303,12 +326,24 @@ func (c *commit) putPassages() error {
 				return err
 			}
 			if merged != stored {
-				if err := c.q.UpdatePassage(c.ctx, c.wiki, merged, c.change.ID); err != nil {
-					return err
-				}
+				c.passages[passage.Key] = merged
+				updates = append(updates, merged)
 			}
 		}
-		c.sources[passage.Key] = true
+	}
+	for batch := range slices.Chunk(inserts, evidenceBatchSize) {
+		if err := c.q.InsertPassages(c.ctx, c.wiki, batch, c.change.ID); err != nil {
+			return err
+		}
+	}
+	return c.updatePassages(updates)
+}
+
+func (c *commit) updatePassages(updates []wiki.PassageRecord) error {
+	for batch := range slices.Chunk(updates, evidenceBatchSize) {
+		if err := c.q.UpdatePassages(c.ctx, c.wiki, batch, c.change.ID); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -316,17 +351,15 @@ func (c *commit) putPassages() error {
 // setPassageURIs repairs links. Each must still be what the change was planned
 // against, so one repair never silently undoes another.
 func (c *commit) setPassageURIs() error {
+	var updates []wiki.PassageRecord
 	for _, link := range c.change.PassageURIs {
-		stored, err := c.q.GetPassage(c.ctx, c.wiki, link.Passage)
-		if notFound(err) {
+		stored, exists := c.passages[link.Passage]
+		if !exists {
 			return &wiki.Error{
 				Code:    wiki.CodeNotFound,
 				Message: fmt.Sprintf("no passage has the key %q", link.Passage),
 				Details: map[string]any{"passage": link.Passage},
 			}
-		}
-		if err != nil {
-			return err
 		}
 		if stored.URI != link.From {
 			return &wiki.Error{
@@ -336,11 +369,9 @@ func (c *commit) setPassageURIs() error {
 			}
 		}
 		stored.URI = link.To
-		if err := c.q.UpdatePassage(c.ctx, c.wiki, stored, c.change.ID); err != nil {
-			return err
-		}
+		updates = append(updates, stored)
 	}
-	return nil
+	return c.updatePassages(updates)
 }
 
 func (c *commit) checkExpectations() error {
@@ -403,10 +434,13 @@ func (c *commit) createPages() error {
 				Details: map[string]any{"page": page.Slug, "kind": page.Kind},
 			}
 		}
-		if err := c.takeSlug(page.Slug); err != nil {
+		if err := c.checkSlug(page.Slug); err != nil {
 			return err
 		}
 		if err := c.q.InsertPage(c.ctx, c.wiki, page, c.change.CreatedAt); err != nil {
+			return err
+		}
+		if err := c.q.DeleteRedirect(c.ctx, c.wiki, page.Slug); err != nil {
 			return err
 		}
 		if err := c.q.PointLinksAt(c.ctx, c.wiki, page.Slug, page.ID); err != nil {
@@ -435,9 +469,9 @@ func (c *commit) createPages() error {
 	return nil
 }
 
-// takeSlug makes a slug free for a page to use. A slug another page holds is
-// refused. A redirect from the slug gives way, since a page outranks a redirect.
-func (c *commit) takeSlug(slug string) error {
+// checkSlug leaves any redirect in place until its replacement is installed.
+// Deleting it then marks a new owner as requiring a page ID on future edits.
+func (c *commit) checkSlug(slug string) error {
 	holder, err := c.q.GetPageBySlug(c.ctx, c.wiki, slug)
 	if err == nil {
 		return &wiki.Error{
@@ -449,7 +483,7 @@ func (c *commit) takeSlug(slug string) error {
 	if !notFound(err) {
 		return err
 	}
-	return c.q.DeleteRedirect(c.ctx, c.wiki, slug)
+	return nil
 }
 
 func (c *commit) movePages() error {
@@ -464,10 +498,13 @@ func (c *commit) movePages() error {
 		if move.NewSlug == page.Slug {
 			continue
 		}
-		if err := c.takeSlug(move.NewSlug); err != nil {
+		if err := c.checkSlug(move.NewSlug); err != nil {
 			return err
 		}
 		if err := c.q.SetPageSlug(c.ctx, c.wiki, page.ID, move.NewSlug); err != nil {
+			return err
+		}
+		if err := c.q.DeleteRedirect(c.ctx, c.wiki, move.NewSlug); err != nil {
 			return err
 		}
 		if err := c.q.PutRedirect(c.ctx, c.wiki, page.Slug, page.ID); err != nil {
@@ -506,9 +543,6 @@ func (c *commit) writeRevisions() error {
 		if err := c.q.InsertRevision(c.ctx, c.wiki, wiki.Revision{
 			Page: revision.Page, Number: revision.Number, Change: c.change.ID, Content: revision.Content, CreatedAt: c.change.CreatedAt,
 		}); err != nil {
-			return err
-		}
-		if err := c.checkCited(revision.Citations); err != nil {
 			return err
 		}
 		if err := c.q.InsertRevisionCitations(c.ctx, c.wiki, revision.Page, revision.Number, revision.Citations); err != nil {
@@ -562,32 +596,6 @@ func unique(values []string) []string {
 	return out
 }
 
-// checkCited makes sure every cited key is registered, as a source or as a
-// passage.
-func (c *commit) checkCited(citations []wiki.Citation) error {
-	for _, citation := range citations {
-		if c.sources[citation.Source] {
-			continue
-		}
-		_, err := c.q.GetSource(c.ctx, c.wiki, citation.Source)
-		if notFound(err) {
-			_, err = c.q.GetPassage(c.ctx, c.wiki, citation.Source)
-		}
-		if notFound(err) {
-			return &wiki.Error{
-				Code:    wiki.CodeUnknownSource,
-				Message: fmt.Sprintf("no source has the key %q", citation.Source),
-				Details: map[string]any{"source": citation.Source},
-			}
-		}
-		if err != nil {
-			return err
-		}
-		c.sources[citation.Source] = true
-	}
-	return nil
-}
-
 func (c *commit) archivePages() error {
 	for _, id := range c.change.Archive {
 		page, err := c.q.GetPage(c.ctx, c.wiki, id)
@@ -636,9 +644,6 @@ func (c *commit) addRelations() error {
 			if _, err := c.q.GetPage(c.ctx, c.wiki, end); err != nil {
 				return err
 			}
-		}
-		if err := c.checkCited(relation.Citations); err != nil {
-			return err
 		}
 		relation.Created, relation.End = c.change.ID, nil
 		if err := c.q.InsertRelation(c.ctx, c.wiki, relation); err != nil {

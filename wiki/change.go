@@ -51,7 +51,9 @@ type CreatePage struct {
 // EditPage adds a revision to a page. The edits apply in order to the expected
 // revision. A change can edit a page only once.
 type EditPage struct {
-	Page string `json:"page" jsonschema:"The slug of the page."`
+	// ExpectedPageID ties the edit to the page read, even if the slug changes hands.
+	ExpectedPageID PageID `json:"expected_page_id,omitzero" jsonschema:"Send the page_id from wiki_read with each edit. Required when requires_page_id is true."`
+	Page           string `json:"page" jsonschema:"The slug of the page."`
 	// ExpectedRevision is the revision number the edits are based on. If the page
 	// has moved on, the change fails with a conflict.
 	ExpectedRevision int    `json:"expected_revision" jsonschema:"The revision number the edits are based on, as wiki_read returned it. If the page has moved on, the change fails with a conflict."`
@@ -77,7 +79,7 @@ type Edit struct {
 // ReplaceText swaps one exact piece of body text. Old must appear exactly once.
 type ReplaceText struct {
 	Old string `json:"old" jsonschema:"Text that appears exactly once in the body. Copy it exactly, spaces and line breaks included."`
-	New string `json:"new" jsonschema:"The text to put in its place."`
+	New string `json:"new" jsonschema:"The text to put in its place. Use an empty string to delete it."`
 }
 
 // ReplaceSection replaces everything under a heading, up to the next heading of
@@ -85,7 +87,7 @@ type ReplaceText struct {
 type ReplaceSection struct {
 	// Heading selects a section by text. Leading # marks also match its level.
 	Heading string `json:"heading" jsonschema:"The heading text, without # marks. Write it with its marks, as in ### Notes, to pick one of two headings with the same text."`
-	Content string `json:"content" jsonschema:"The new text under the heading, up to the next heading of the same or a higher level. The heading line itself stays."`
+	Content string `json:"content" jsonschema:"The new text under the heading (an empty string clears it), up to the next heading of the same or a higher level. The heading line itself stays."`
 }
 
 // Append adds text at the end of the body or to a named section before its

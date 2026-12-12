@@ -193,3 +193,25 @@ func TestUnionSetFieldsCoversEveryField(t *testing.T) {
 	check(t, reflect.TypeFor[Operation]())
 	check(t, reflect.TypeFor[Edit]())
 }
+
+func TestReplacementRequiresExplicitString(t *testing.T) {
+	for _, input := range []string{
+		`{"replace_text":{"old":"x"}}`, `{"replace_text":{"old":"x","new":null}}`,
+		`{"replace_text":{"old":"x","new":"","typo":true}}`,
+		`{"replace_section":{"heading":"Notes"}}`, `{"replace_section":{"heading":"Notes","content":null}}`,
+		`{"replace_section":{"heading":"Notes","content":"","typo":true}}`,
+	} {
+		var edit Edit
+		if err := json.Unmarshal([]byte(input), &edit); err == nil {
+			t.Errorf("accepted %s", input)
+		}
+	}
+	var edits []Edit
+	if err := json.Unmarshal([]byte(`[{"replace_text":{"old":"x","new":""}},{"replace_section":{"heading":"Notes","content":""}},{"set_properties":null}]`), &edits); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ApplyEdits(Content{Body: "x\n## Notes\nitem\n", Properties: json.RawMessage(`{"x":1}`)}, edits, nil)
+	if err != nil || strings.TrimSpace(got.Body) != "## Notes" || len(got.Properties) != 0 {
+		t.Fatalf("explicit deletion: %+v, %v", got, err)
+	}
+}

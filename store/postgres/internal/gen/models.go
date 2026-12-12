@@ -38,6 +38,7 @@ type Page struct {
 	CurrentRevision int32
 	ArchivedAt      *time.Time
 	CreatedAt       time.Time
+	RequiresPageID  bool
 }
 
 type PageExternalID struct {
@@ -164,9 +165,10 @@ type Source struct {
 }
 
 type Wiki struct {
-	ID        uuid.UUID
-	Slug      string
-	Name      string
-	LastSeq   int64
-	CreatedAt time.Time
+	ID                uuid.UUID
+	Slug              string
+	Name              string
+	LastSeq           int64
+	CreatedAt         time.Time
+	VocabularyVersion int64
 }

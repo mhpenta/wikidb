@@ -15,10 +15,10 @@
 **Edit with the smallest edit that does the job.**
 
 - `append` adds text at the end of the body or of one section. A list item joins the list above it.
-- `replace_text` swaps one exact piece of text. The old text must appear exactly once, so include enough around it.
-- `replace_section` rewrites everything under one heading.
+- `replace_text` swaps one exact piece of text. The old text must appear exactly once, so include enough around it. Supply `new` as a string. Use `""` for deletion.
+- `replace_section` rewrites everything under one heading. Supply `content` as a string. Use `""` to clear the section and keep its heading.
 - `set_body` replaces the whole body. Use it last.
 
 **When a fact changes, say so.** Do not silently overwrite a figure. Write the new one with its date and source, and note what it replaced. When two sources disagree and neither is plainly a correction, keep both and say that they conflict.
 
-**Properties** hold structured facts, such as a ticker. If the page kind has a schema, `wiki_overview` shows it, and `set_properties` replaces the whole object.
+**Properties** hold structured facts, such as a ticker. If the page kind has a schema, `wiki_overview` shows it, and `set_properties` replaces the whole object. Set it to `null` to clear the properties.

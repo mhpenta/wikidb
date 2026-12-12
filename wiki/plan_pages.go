@@ -83,16 +83,21 @@ func (p *plan) storedAt(slug string) *draft {
 	return nil
 }
 
-// exists reports whether a slug names a page once the change is made.
-func (p *plan) exists(slug string) (bool, error) {
-	if p.drafted(slug) != nil {
-		return true, nil
+// finalTarget resolves a written slug in the finished draft, following
+// redirects from this change and earlier ones. Missing targets have zero ID.
+func (p *plan) finalTarget(slug string) (PageID, error) {
+	if d := p.drafted(slug); d != nil {
+		return d.id, nil
 	}
-	_, err := p.store.PageBySlug(p.ctx, slug)
-	if HasCode(err, CodeNotFound) {
-		return false, nil
+	if id, ok := p.targets[slug]; ok {
+		return id, nil
 	}
-	return err == nil, err
+	page, err := p.store.PageBySlug(p.ctx, slug)
+	if err != nil && !HasCode(err, CodeNotFound) {
+		return PageID{}, err
+	}
+	p.targets[slug] = page.ID
+	return page.ID, nil
 }
 
 // takeSlug checks that a page can be given a slug. A redirect gives way to a
@@ -117,6 +122,7 @@ func (p *plan) takeSlug(slug string) error {
 	if stored.Slug == slug {
 		return taken
 	}
+	p.reused[slug] = stored.ID
 	p.warn("redirect_replaced", slug, "the slug %q used to redirect to %q. It now names this page, so old links to it lead here", slug, stored.Slug)
 	return nil
 }
@@ -152,6 +158,10 @@ func (p *plan) createPage(op *CreatePage) error {
 		return err
 	}
 	content, err := p.service.clean(op.Content)
+	if err != nil {
+		return err
+	}
+	content.Properties, err = cleanObject("the properties", content.Properties, MaxPropertiesBytes)
 	if err != nil {
 		return err
 	}
@@ -259,11 +269,19 @@ func (p *plan) editPage(op *EditPage) error {
 	if err != nil {
 		return err
 	}
+	previous, reused := p.reused[strings.TrimSpace(op.Page)]
+	needsID := d.stored.RequiresPageID || (reused && previous != d.id)
 	switch {
 	case d.created:
 		return invalid("page %q is created in this same change. Put its content in create_page", d.slug)
 	case d.content != nil:
 		return invalid("page %q is edited twice in this change. Put all of its edits in one edit_page", d.slug)
+	case op.ExpectedPageID != d.id && (needsID || !op.ExpectedPageID.IsZero()):
+		return &Error{
+			Code:    CodeConflict,
+			Message: fmt.Sprintf("read %q again and send its page_id as expected_page_id to confirm the edit target", op.Page),
+			Details: map[string]any{"page": d.slug, "requires_page_id": true},
+		}
 	case d.archived:
 		return invalid("page %q is archived. Unarchive it before editing it", d.slug)
 	case d.stored.Revision != op.ExpectedRevision:
@@ -284,7 +302,9 @@ func (p *plan) editPage(op *EditPage) error {
 		}
 		return revision.Content, err
 	}
-	edited, err := ApplyEdits(current.Content, op.Edits, load)
+	// A stored JSONB value can expand on retrieval. Only set_properties
+	// supplies new input, even if the change also restores an old revision.
+	edited, err := applyEdits(current.Content, op.Edits, load, true)
 	if err != nil {
 		return err
 	}
@@ -374,11 +394,15 @@ func (p *plan) revise(d *draft, content, previous Content, requireFreeNames bool
 	}
 	var citations []Citation
 	for _, written := range body.Citations() {
-		citation := Citation{Source: written.Key, Locator: written.Locator}
+		citations = append(citations, Citation{Source: written.Key, Locator: written.Locator})
+	}
+	if err := p.preloadCitations(citations); err != nil {
+		return err
+	}
+	for _, citation := range citations {
 		if err := p.cite(citation, !cited[citation]); err != nil {
 			return err
 		}
-		citations = append(citations, citation)
 	}
 
 	links, linked := linkTargets(body), linkTargets(was)
@@ -458,11 +482,11 @@ func (p *plan) setArchived(slug string, archived bool) error {
 // the page an earlier one links to.
 func (p *plan) warnWanted(d *draft) error {
 	for _, target := range d.linksAdded {
-		found, err := p.exists(target)
+		id, err := p.finalTarget(target)
 		if err != nil {
 			return err
 		}
-		if found {
+		if !id.IsZero() {
 			continue
 		}
 		message := fmt.Sprintf("[[%s]] links to a page that does not exist yet", target)
@@ -483,29 +507,76 @@ func (p *plan) warnWanted(d *draft) error {
 
 // warnInUse reports that a page being archived is still linked to or related.
 func (p *plan) warnInUse(d *draft) error {
-	if d.created {
-		return nil
-	}
-	backlinks, err := p.store.Backlinks(p.ctx, d.id, ListRequest{Limit: 5})
-	if err != nil {
-		return err
-	}
+	const examples = 5
 	var from []string
-	for _, page := range backlinks.Items {
-		// A page this change rewrites may no longer link here.
-		if other := p.storedAt(page.Slug); other == nil || other.content == nil {
-			from = append(from, page.Slug)
+	// Every revision replaces all of its old links. Inspect final targets
+	// even for a summary-only edit and for pages created by this change.
+	for _, rev := range p.revisions {
+		if rev.Page == d.id {
+			continue
 		}
+		for _, slug := range rev.Links {
+			id, err := p.finalTarget(slug)
+			if err != nil {
+				return err
+			}
+			if id == d.id {
+				from = append(from, p.byID[rev.Page].slug)
+				break
+			}
+		}
+		if len(from) == examples {
+			break
+		}
+	}
+
+	// Five examples bound the message, not the number of candidates. A
+	// change can remove a full page of backlinks or end as many relations.
+	req := ListRequest{Limit: examples}
+	for !d.created && len(from) < examples {
+		links, err := p.store.Backlinks(p.ctx, d.id, req)
+		if err != nil {
+			return err
+		}
+		for _, page := range links.Items {
+			slug := page.Slug
+			if other := p.storedAt(slug); other != nil {
+				if other == d || other.content != nil {
+					continue
+				}
+				slug = other.slug
+			}
+			from = append(from, slug)
+			if len(from) == examples {
+				break
+			}
+		}
+		if links.NextCursor == "" {
+			break
+		}
+		req.Cursor = links.NextCursor
 	}
 	if len(from) > 0 {
 		p.warn("archived_page_linked", d.slug, "%q is archived but other pages still link to it, such as %s", d.slug, strings.Join(from, ", "))
 	}
-	relations, err := p.store.Relations(p.ctx, RelationFilter{Page: d.id}, ListRequest{Limit: 5})
-	if err != nil {
-		return err
+	if d.created {
+		return nil
 	}
-	if slices.ContainsFunc(relations.Items, func(relation Relation) bool { return !p.ending[relation.ID] }) {
-		p.warn("archived_page_related", d.slug, "%q is archived but still has current relations. End the ones that no longer hold", d.slug)
+	req = ListRequest{Limit: examples}
+	for {
+		relations, err := p.store.Relations(p.ctx, RelationFilter{Page: d.id}, req)
+		if err != nil {
+			return err
+		}
+		for _, relation := range relations.Items {
+			if !p.ending[relation.ID] {
+				p.warn("archived_page_related", d.slug, "%q is archived but still has current relations. End the ones that no longer hold", d.slug)
+				return nil
+			}
+		}
+		if relations.NextCursor == "" {
+			return nil
+		}
+		req.Cursor = relations.NextCursor
 	}
-	return nil
 }

@@ -46,3 +46,25 @@ func TestAfterCommit(t *testing.T) {
 		t.Fatalf("failed change: calls %v, %v", calls, err)
 	}
 }
+
+// The store may discover the replay only after another writer has committed
+// and a definition has changed. The first result still wins.
+func TestAfterCommitAtConcurrentReplay(t *testing.T) {
+	f := setup(t, wiki.Options{})
+	var calls int
+	options := wiki.Options{AfterCommit: func(context.Context, wiki.WikiID, int64) error { calls++; return nil }}
+	req := change(t, `{"reason":"Set summary","idempotency_key":"concurrent","operations":[{"edit_page":{"page":"companies/acme","expected_revision":1,"edits":[{"set_summary":"Updated"}]}}]}`)
+	first := f.serve(f.db, options)
+	slow := f.serve(&racing{Store: f.db, before: func() {
+		if _, err := first.Apply(f.ctx, research, req); err != nil {
+			t.Fatal(err)
+		}
+		if err := first.DefinePageKind(f.ctx, research, wiki.PageKind{Name: "company"}); err != nil {
+			t.Fatal(err)
+		}
+	}}, options)
+	result, err := slow.Apply(f.ctx, research, req)
+	if err != nil || !result.Replayed || calls != 1 {
+		t.Fatalf("commit-time replay: %+v, calls %d, %v", result, calls, err)
+	}
+}

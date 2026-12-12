@@ -14,6 +14,8 @@ type Store interface {
 	InWiki(WikiID) WikiStore
 
 	CreateWiki(ctx context.Context, slug, name string) (Wiki, error)
+	// Wiki and WikiBySlug must return current LastSeq and VocabularyVersion
+	// counters for read consistency and optimistic concurrency control.
 	Wiki(ctx context.Context, id WikiID) (Wiki, error)
 	WikiBySlug(ctx context.Context, slug string) (Wiki, error)
 	ListWikis(ctx context.Context, list ListRequest) (List[Wiki], error)
@@ -199,6 +201,10 @@ type PreparedChange struct {
 	// idempotency key.
 	Fingerprint []byte
 	CreatedAt   time.Time
+
+	// ExpectedVocabulary is the version observed before validation. Commit
+	// must compare it after acquiring the wiki lock and checking for replay.
+	ExpectedVocabulary *int64
 
 	// Expect lists the state each edited page must still be in. Commit returns a
 	// conflict if its revision or expected archive status has changed.

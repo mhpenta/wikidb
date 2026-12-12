@@ -696,3 +696,19 @@ func TestClientNameStripsControlCharacters(t *testing.T) {
 		t.Fatalf("recorded agent = %q, want %q", got, "bot name")
 	}
 }
+
+func TestHTTPRejectsIncompleteReplacements(t *testing.T) {
+	e := setup(t)
+	session := e.seeded()
+	for _, edit := range []string{
+		`{"replace_text":{"old":"Acme"}}`, `{"replace_text":{"old":"Acme","new":null}}`,
+		`{"replace_section":{"heading":"Assets"}}`, `{"replace_section":{"heading":"Assets","content":null}}`,
+	} {
+		fails(t, session, "invalid_request", "wiki_edit_page", `{"page":"companies/acme","expected_revision":1,"reason":"Edit","edits":[`+edit+`]}`)
+		fails(t, session, "invalid_request", "wiki_change", `{"reason":"Edit","operations":[{"edit_page":{"page":"companies/acme","expected_revision":1,"edits":[`+edit+`]}}]}`)
+	}
+	page := ok(t, session, "wiki_read", `{"page":"companies/acme"}`)
+	if at(page, "page", "revision") != float64(1) || at(page, "page", "page_id") == nil {
+		t.Fatalf("page after refused changes: %v", page)
+	}
+}

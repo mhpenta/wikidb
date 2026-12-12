@@ -36,7 +36,7 @@ type Permission string
 const (
 	// PermissionRead covers reading pages, relations, sources and history.
 	PermissionRead Permission = "read"
-	// PermissionWrite covers applying changes.
+	// PermissionWrite permits changes. Apply also requires PermissionRead.
 	PermissionWrite Permission = "write"
 	// PermissionAdmin covers defining page kinds and relation types.
 	PermissionAdmin Permission = "admin"

@@ -30,6 +30,7 @@ const (
 // diff.
 func diffLines(before, after string, context, maxLines int) (diff string, truncated bool) {
 	ops := diffOps(splitLines(before), splitLines(after))
+	markEOF := before != "" && after != "" && strings.HasSuffix(before, "\n") != strings.HasSuffix(after, "\n")
 	show := make([]bool, len(ops))
 	for i, op := range ops {
 		if op.kind == ' ' {
@@ -70,11 +71,18 @@ func diffLines(before, after string, context, maxLines int) (diff string, trunca
 				return b.String(), true
 			}
 			b.WriteByte(op.kind)
-			excerpt := lineExcerpt(op.line, op.start)
-			truncated = truncated || len(op.line) > maxDiffLineBytes
-			b.WriteString(excerpt)
+			line, terminated := strings.CutSuffix(op.line, "\n")
+			truncated = truncated || len(line) > maxDiffLineBytes
+			b.WriteString(lineExcerpt(line, op.start))
 			b.WriteByte('\n')
 			written++
+			if markEOF && !terminated {
+				if written >= maxLines {
+					return b.String(), true
+				}
+				b.WriteString("\\ No newline at end of file\n")
+				written++
+			}
 		}
 		oldLine, newLine = oldLine+oldCount, newLine+newCount
 		i = end
@@ -94,7 +102,12 @@ func splitLines(text string) []string {
 	if text == "" {
 		return nil
 	}
-	return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	// Compare the terminator too, without inventing a trailing empty line.
+	lines := strings.SplitAfter(text, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
 }
 
 // focusReplacements pairs removed and added lines in each run of edits. When

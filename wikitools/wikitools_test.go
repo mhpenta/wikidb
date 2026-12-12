@@ -846,7 +846,13 @@ func TestTheCitingGuideExampleWorks(t *testing.T) {
 	for revision, heading := range []string{"Customers", "Debt", "Notes"} {
 		s.ok("wiki_edit_page", fmt.Sprintf(`{"page": "companies/acme", "expected_revision": %d, "reason": "Add a section", "edits": [{"append": {"text": "## %s\n"}}]}`, revision+1, heading))
 	}
-	changed := s.ok("wiki_change", blocks[0][1])
+	// The sample ID belongs to a different wiki. Follow the guide's
+	// instruction to substitute the ID returned by this wiki's read.
+	s.fails(wiki.CodeConflict, "wiki_change", blocks[0][1])
+	current := s.ok("wiki_read", `{"page":"companies/acme"}`)
+	id := at(current, "page", "page_id").(string)
+	request := strings.Replace(blocks[0][1], "01943a9c-1c00-7000-8000-000000000001", id, 1)
+	changed := s.ok("wiki_change", request)
 	if count(changed, "passages") != 2 || at(changed, "pages", 0, "revision") != 5.0 || count(changed, "warnings") != 0 {
 		t.Errorf("the example change: %v", changed)
 	}
@@ -857,5 +863,37 @@ func TestTheCitingGuideExampleWorks(t *testing.T) {
 	repaired := s.ok("wiki_change", `{"reason": "The link moved", "operations": [`+blocks[1][1]+`]}`)
 	if at(repaired, "passage_uris", 0, "to") != "https://example.com/highlights/4821" {
 		t.Errorf("the example repair: %v", repaired)
+	}
+}
+
+func TestEditTargetsAndExplicitDeletions(t *testing.T) {
+	s := open(t, wiki.Options{}, wikitools.Options{Wiki: "research", Groups: wikitools.Groups})
+	for _, edit := range []string{
+		`{"replace_text":{"old":"Acme"}}`, `{"replace_text":{"old":"Acme","new":null}}`,
+		`{"replace_section":{"heading":"Assets"}}`, `{"replace_section":{"heading":"Assets","content":null}}`,
+	} {
+		for name, args := range map[string]string{
+			"wiki_edit_page": `{"page":"companies/acme","expected_revision":1,"reason":"Edit","edits":[` + edit + `]}`,
+			"wiki_change":    `{"reason":"Edit","operations":[{"edit_page":{"page":"companies/acme","expected_revision":1,"edits":[` + edit + `]}}]}`,
+		} {
+			if _, failed := s.call(name, args); failed == nil || failed.Code != "invalid_request" {
+				t.Errorf("%s %s: %+v", name, edit, failed)
+			}
+		}
+	}
+	read := func(slug string) string {
+		page := s.ok("wiki_read", fmt.Sprintf(`{"page":%q}`, slug))
+		id, ok := at(page, "page", "page_id").(string)
+		if !ok || id == "" {
+			t.Fatalf("page ID: %v", page)
+		}
+		return id
+	}
+	const request = `{"page":"companies/acme","expected_page_id":%q,"expected_revision":1,"reason":"Clear","edits":[{"replace_text":{"old":"Acme","new":""}},{"replace_section":{"heading":"Assets","content":""}},{"set_properties":null}]}`
+	s.fails(wiki.CodeConflict, "wiki_edit_page", fmt.Sprintf(request, read("companies/borealis")))
+	s.ok("wiki_edit_page", fmt.Sprintf(request, read("companies/acme")))
+	page := s.ok("wiki_read", `{"page":"companies/acme"}`)
+	if body := at(page, "page", "body").(string); strings.Contains(body, "Acme") || strings.Contains(body, "office") || !strings.Contains(body, "Founded") {
+		t.Fatalf("body after deletion: %q", body)
 	}
 }

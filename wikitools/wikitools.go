@@ -187,7 +187,10 @@ func invalid(format string, args ...any) error {
 var overrides = toolSchemaOverrides()
 
 func toolSchemaOverrides() jsonobj.Overrides {
-	types := jsonobj.Overrides{reflect.TypeFor[wiki.RelationID](): {Type: "string"}}
+	types := jsonobj.Overrides{
+		reflect.TypeFor[wiki.RelationID](): {Type: "string"},
+		reflect.TypeFor[wiki.PageID]():     {Type: "string"},
+	}
 	// An operation can contain an edit. Infer the inner type first so both
 	// standalone and nested edits carry the same exactly-one-field rule.
 	for _, t := range []reflect.Type{reflect.TypeFor[wiki.Edit](), reflect.TypeFor[wiki.Operation]()} {

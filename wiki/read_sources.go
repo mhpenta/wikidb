@@ -39,6 +39,68 @@ func evidence(ctx context.Context, store WikiStore, key string) (Source, *Passag
 	return source, &passage, nil
 }
 
+// Optional extension for stores that support batched evidence reads. Each
+// result map is keyed by the record's own key and includes passage parents.
+type evidenceReader interface {
+	LookupEvidence(context.Context, []string) (map[string]Source, map[string]PassageRecord, error)
+}
+
+func (view *PageView) addEvidence(ctx context.Context, store WikiStore, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	// Each of the two lists has its own cap. One further distinct
+	// key suffices to detect truncation, even with repeated locators.
+	const limit = 2*readSources + 1
+	distinct := make([]string, 0, min(len(keys), limit))
+	seen := make(map[string]bool)
+	for _, key := range keys {
+		if !seen[key] {
+			seen[key] = true
+			distinct = append(distinct, key)
+			if len(distinct) == limit {
+				break
+			}
+		}
+	}
+	var sources map[string]Source
+	var passages map[string]PassageRecord
+	var err error
+	if reader, ok := store.(evidenceReader); ok {
+		sources, passages, err = reader.LookupEvidence(ctx, distinct)
+		if err != nil {
+			return err
+		}
+	}
+	clear(seen)
+	for _, key := range distinct {
+		source, found := sources[key]
+		var passage *PassageRecord
+		if row, ok := passages[key]; ok {
+			passage = &row
+			source, found = sources[row.Source]
+		}
+		if !found {
+			source, passage, err = evidence(ctx, store, key)
+			if err != nil {
+				return err
+			}
+		}
+		if (passage != nil && len(view.Passages) == readSources) || (!seen[source.Key] && len(view.Sources) == readSources) {
+			view.SourcesTruncated = true
+			break
+		}
+		if passage != nil {
+			view.Passages = append(view.Passages, *passage)
+		}
+		if !seen[source.Key] {
+			seen[source.Key] = true
+			view.Sources = append(view.Sources, source)
+		}
+	}
+	return nil
+}
+
 // unknownKey is the error for a key that names no source and no passage.
 func unknownKey(ctx context.Context, store WikiStore, key string) error {
 	missing := &Error{Code: CodeNotFound, Message: fmt.Sprintf("no source or passage has the key %q", key), Details: map[string]any{"source": key}}

@@ -312,7 +312,8 @@ func oneLine(text string) string { return strings.Join(strings.Fields(text), " "
 // clean puts new page content into the form the wiki stores, and refuses
 // content it cannot hold. Titles, summaries, aliases and tags become single
 // lines. Tags become lower case. An alias that repeats the title or another
-// alias is dropped, and so is a repeated tag.
+// alias is dropped, and so is a repeated tag. Callers clean incoming
+// properties separately so stored properties do not incur an input limit.
 func (s *Service) clean(content Content) (Content, error) {
 	content.Title = oneLine(content.Title)
 	if content.Title == "" {
@@ -370,10 +371,6 @@ func (s *Service) clean(content Content) (Content, error) {
 			Message: fmt.Sprintf("the body is %d bytes, and the limit is %d. Split the page into several pages that link to each other", len(content.Body), s.limits.MaxBodyBytes),
 			Details: map[string]any{"size": len(content.Body), "limit": s.limits.MaxBodyBytes},
 		}
-	}
-	var err error
-	if content.Properties, err = cleanObject("the properties", content.Properties, MaxPropertiesBytes); err != nil {
-		return Content{}, err
 	}
 	return content, nil
 }

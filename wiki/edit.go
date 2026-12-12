@@ -23,6 +23,12 @@ import (
 // Edits that leave the content as it was are refused too, since a revision that
 // changes nothing only adds noise to the history.
 func ApplyEdits(content Content, edits []Edit, load func(revision int) (Content, error)) (Content, error) {
+	return applyEdits(content, edits, load, false)
+}
+
+// The planner normalizes and limits incoming properties at the assignment.
+// Leave the public editing helper independent of storage normalization.
+func applyEdits(content Content, edits []Edit, load func(int) (Content, error), cleanProperties bool) (Content, error) {
 	if len(edits) == 0 {
 		return Content{}, invalid("an edit needs at least one change to make")
 	}
@@ -34,6 +40,12 @@ func ApplyEdits(content Content, edits []Edit, load func(revision int) (Content,
 		var err error
 		if result, err = applyEdit(result, edit, i, load); err != nil {
 			return Content{}, err
+		}
+		if cleanProperties && edit.SetProperties != nil {
+			result.Properties, err = cleanObject("the properties", result.Properties, MaxPropertiesBytes)
+			if err != nil {
+				return Content{}, err
+			}
 		}
 	}
 	if sameContent(result, content) {

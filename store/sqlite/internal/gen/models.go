@@ -32,6 +32,7 @@ type Page struct {
 	CurrentRevision int64
 	ArchivedAt      *string
 	CreatedAt       string
+	RequiresPageID  int64
 }
 
 type PageExternalID struct {
@@ -67,6 +68,12 @@ type PageSearch struct {
 	Body    string
 	WikiID  string
 	PageID  string
+}
+
+type PageSearchKey struct {
+	SearchID int64
+	WikiID   string
+	PageID   string
 }
 
 type PageTag struct {
@@ -160,9 +167,10 @@ type Source struct {
 }
 
 type Wiki struct {
-	ID        string
-	Slug      string
-	Name      string
-	LastSeq   int64
-	CreatedAt string
+	ID                string
+	Slug              string
+	Name              string
+	LastSeq           int64
+	CreatedAt         string
+	VocabularyVersion int64
 }

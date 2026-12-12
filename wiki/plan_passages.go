@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -80,7 +81,7 @@ func (p *plan) putPassage(passage PassageRecord) error {
 	switch {
 	case HasCode(err, CodeNotFound):
 		// The key is free unless it names a source.
-		if source, err := p.store.Source(p.ctx, passage.Key); err == nil {
+		if source, err := p.source(passage.Key); err == nil {
 			return keyNamesSource(source)
 		} else if !HasCode(err, CodeNotFound) {
 			return err
@@ -157,10 +158,53 @@ func (p *plan) setPassageURI(op *SetPassageURI) error {
 	return nil
 }
 
+// preload reuses keys to fill the committed side of the draft. Leave resolution,
+// validation and suggestions to cite, in the original citation order.
+func (p *plan) preload(keys []string) error {
+	reader, ok := p.store.(evidenceReader)
+	if !ok || len(keys) == 0 {
+		return nil
+	}
+	missing := keys[:0] // keys is scratch space owned by the caller
+	for _, raw := range keys {
+		key := strings.TrimSpace(raw)
+		if p.lookedUp[key] || p.sources[key].merged.Key != "" || p.passages[key].merged.Key != "" ||
+			len(key) > maxKeyBytes || !markdown.ValidKey(key) {
+			continue
+		}
+		p.lookedUp[key] = true
+		missing = append(missing, key)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	sources, passages, err := reader.LookupEvidence(p.ctx, missing)
+	if err != nil {
+		return err
+	}
+	maps.Copy(p.stored, sources)
+	maps.Copy(p.storedPassages, passages)
+	for key := range sources {
+		p.lookedUp[key] = true
+	}
+	return nil
+}
+
+func (p *plan) preloadCitations(citations []Citation) error {
+	keys := make([]string, len(citations))
+	for i, c := range citations {
+		keys[i] = c.Source
+	}
+	return p.preload(keys)
+}
+
 // storedPassage reads the committed record for a passage.
 func (p *plan) storedPassage(key string) (PassageRecord, error) {
 	if passage, ok := p.storedPassages[key]; ok {
 		return passage, nil
+	}
+	if p.lookedUp[key] {
+		return PassageRecord{}, &Error{Code: CodeNotFound, Message: fmt.Sprintf("passage %q was not found", key)}
 	}
 	passage, err := p.store.Passage(p.ctx, key)
 	if err == nil {
@@ -175,7 +219,7 @@ func (p *plan) evidence(key string) (Source, *PassageRecord, error) {
 	passage, isPassage := PassageRecord{}, false
 	if update, ok := p.passages[key]; ok {
 		passage, isPassage = update.merged, true
-	} else if _, ok := p.sources[key]; !ok {
+	} else if _, ok := p.sources[key]; !ok && p.stored[key].Key == "" {
 		stored, err := p.storedPassage(key)
 		if err != nil && !HasCode(err, CodeNotFound) {
 			return Source{}, nil, err

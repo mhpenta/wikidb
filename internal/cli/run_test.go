@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -199,14 +200,16 @@ func TestNoMigrateRefusesADatabaseThatIsBehind(t *testing.T) {
 	// This database already supports define, but lacks the passages migration.
 	old := firstSchemaDB(t)
 	refuse(t, "002_passages.sql is pending", "define", "--db", old, "--wiki", "new-wiki", "--no-migrate", "--file", file)
-	ctx := context.Background()
-	reader, err := sqlite.OpenReadOnly(ctx, old)
+	// Inspect the legacy schema directly. The current store expects the
+	// vocabulary counter added by migration 003.
+	reader, err := sql.Open("sqlite", "file:"+old+"?mode=ro")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer reader.Close()
-	if _, err := reader.WikiBySlug(ctx, "new-wiki"); !wiki.HasCode(err, wiki.CodeNotFound) {
-		t.Fatalf("refused define should leave the wiki absent, got %v", err)
+	var count int
+	if err := reader.QueryRow("SELECT count(*) FROM wikis WHERE slug = 'new-wiki'").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("refused define left %d wikis: %v", count, err)
 	}
 }
 

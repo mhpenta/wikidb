@@ -8,6 +8,10 @@ import (
 // Wiki is a space with its own pages, vocabulary and access boundary. One wiki
 // usually holds many subjects and everything they share.
 type Wiki struct {
+	// Store counters for detecting concurrent commits and definition writes.
+	LastSeq           int64 `json:"-"`
+	VocabularyVersion int64 `json:"-"`
+
 	ID        WikiID    `json:"id"`
 	Slug      string    `json:"slug"`
 	Name      string    `json:"name"`
@@ -16,7 +20,9 @@ type Wiki struct {
 
 // Page is a stable identity. Its content lives in revisions.
 type Page struct {
-	ID PageID `json:"id"`
+	// RequiresPageID remains set after taking a different page's slug.
+	RequiresPageID bool   `json:"-"`
+	ID             PageID `json:"id"`
 	// Slug is the page's address, such as "companies/acme". It can change. The old
 	// slug then redirects here.
 	Slug string `json:"slug"`

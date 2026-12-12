@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"sort"
@@ -383,7 +384,11 @@ func TestRelations(t *testing.T) {
 			if err := q.InsertRelation(ctx, params); err != nil {
 				return err
 			}
-			return q.InsertRelationCitation(ctx, gen.InsertRelationCitationParams{WikiID: wiki, RelationID: id, Ordinal: 1, SourceKey: source, Locator: "p. 34"})
+			data, err := json.Marshal([]map[string]string{{"source": source, "locator": "p. 34"}})
+			if err != nil {
+				return err
+			}
+			return q.InsertRelationCitations(ctx, gen.InsertRelationCitationsParams{WikiID: wiki, RelationID: id, Citations: data})
 		})
 	}
 

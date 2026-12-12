@@ -110,7 +110,7 @@ func convert[Row, Out any](rows []Row, one func(Row) (Out, error)) ([]Out, error
 // Wikis
 
 func toWiki(row gen.Wiki) (wiki.Wiki, error) {
-	return wiki.Wiki{ID: wiki.WikiID(row.ID), Slug: row.Slug, Name: row.Name, CreatedAt: row.CreatedAt.UTC()}, nil
+	return wiki.Wiki{ID: wiki.WikiID(row.ID), Slug: row.Slug, Name: row.Name, LastSeq: row.LastSeq, VocabularyVersion: row.VocabularyVersion, CreatedAt: row.CreatedAt.UTC()}, nil
 }
 
 func (s queries) CreateWiki(ctx context.Context, w wiki.Wiki) error {
@@ -196,6 +196,10 @@ func (s queries) ListChanges(ctx context.Context, w wiki.WikiID, after int64, li
 
 // Vocabulary
 
+func (s queries) BumpVocabulary(ctx context.Context, w wiki.WikiID) error {
+	return s.q.BumpVocabulary(ctx, uuid.UUID(w))
+}
+
 func (s queries) PutPageKind(ctx context.Context, w wiki.WikiID, kind wiki.PageKind) error {
 	return s.q.PutPageKind(ctx, gen.PutPageKindParams{
 		WikiID: uuid.UUID(w), Name: kind.Name, Description: kind.Description, PropertiesSchema: optional(kind.PropertiesSchema),
@@ -249,7 +253,7 @@ func (s queries) ListRelationTypes(ctx context.Context, w wiki.WikiID) ([]wiki.R
 
 func toPage(row gen.Page) (wiki.Page, error) {
 	return wiki.Page{
-		ID: wiki.PageID(row.ID), Slug: row.Slug, Kind: row.Kind, Revision: int(row.CurrentRevision),
+		ID: wiki.PageID(row.ID), Slug: row.Slug, Kind: row.Kind, RequiresPageID: row.RequiresPageID, Revision: int(row.CurrentRevision),
 		ArchivedAt: utc(row.ArchivedAt), CreatedAt: row.CreatedAt.UTC(),
 	}, nil
 }
@@ -495,15 +499,16 @@ func (s queries) ListHistory(ctx context.Context, w wiki.WikiID, id wiki.PageID,
 }
 
 func (s queries) InsertRevisionCitations(ctx context.Context, w wiki.WikiID, id wiki.PageID, number int, citations []wiki.Citation) error {
-	for i, citation := range citations {
-		if err := s.q.InsertRevisionCitation(ctx, gen.InsertRevisionCitationParams{
-			WikiID: uuid.UUID(w), PageID: uuid.UUID(id), Number: int32(number), Ordinal: int32(i + 1),
-			SourceKey: citation.Source, Locator: citation.Locator,
-		}); err != nil {
-			return err
-		}
+	if len(citations) == 0 {
+		return nil
 	}
-	return nil
+	data, err := json.Marshal(citations)
+	if err != nil {
+		return err
+	}
+	return s.q.InsertRevisionCitations(ctx, gen.InsertRevisionCitationsParams{
+		WikiID: uuid.UUID(w), PageID: uuid.UUID(id), Number: int32(number), Citations: data,
+	})
 }
 
 func (s queries) ListRevisionCitations(ctx context.Context, w wiki.WikiID, id wiki.PageID, number int) ([]wiki.Citation, error) {
@@ -535,6 +540,26 @@ func (s queries) PutSource(ctx context.Context, w wiki.WikiID, source wiki.Sourc
 	return toSource(row)
 }
 
+func (s queries) ListRegisteredKeys(ctx context.Context, w wiki.WikiID, keys []string) ([]string, error) {
+	return s.q.ListRegisteredKeys(ctx, gen.ListRegisteredKeysParams{WikiID: uuid.UUID(w), Keys: keys})
+}
+
+func (s queries) ListSourcesByKey(ctx context.Context, w wiki.WikiID, keys []string) ([]wiki.Source, error) {
+	rows, err := s.q.ListSourcesByKey(ctx, gen.ListSourcesByKeyParams{WikiID: uuid.UUID(w), Keys: keys})
+	if err != nil {
+		return nil, err
+	}
+	return convert(rows, toSource)
+}
+
+func (s queries) ListPassagesByKey(ctx context.Context, w wiki.WikiID, keys []string) ([]wiki.PassageRecord, error) {
+	rows, err := s.q.ListPassagesByKey(ctx, gen.ListPassagesByKeyParams{WikiID: uuid.UUID(w), Keys: keys})
+	if err != nil {
+		return nil, err
+	}
+	return convert(rows, toPassage)
+}
+
 func (s queries) GetSource(ctx context.Context, w wiki.WikiID, key string) (wiki.Source, error) {
 	row, err := s.q.GetSource(ctx, gen.GetSourceParams{WikiID: uuid.UUID(w), SourceKey: key})
 	if err != nil {
@@ -560,25 +585,26 @@ func toPassage(row gen.Passage) (wiki.PassageRecord, error) {
 	}, nil
 }
 
-func (s queries) InsertPassage(ctx context.Context, w wiki.WikiID, passage wiki.PassageRecord, change wiki.ChangeID) error {
-	if err := s.q.InsertPassageKey(ctx, gen.InsertPassageKeyParams{WikiID: uuid.UUID(w), PassageKey: passage.Key, ChangeID: uuid.UUID(change)}); err != nil {
+func (s queries) InsertPassages(ctx context.Context, w wiki.WikiID, passages []wiki.PassageRecord, change wiki.ChangeID) error {
+	data, err := json.Marshal(passages)
+	if err != nil {
 		return err
 	}
-	return s.q.InsertPassage(ctx, gen.InsertPassageParams{
-		WikiID: uuid.UUID(w), PassageKey: passage.Key, DocumentKey: passage.Source, Locator: passage.Locator,
-		Quote: passage.Quote, Prefix: passage.Prefix, Suffix: passage.Suffix,
-		ExternalRef: passage.ExternalRef, Version: passage.Version, Uri: passage.URI, ChangeID: uuid.UUID(change),
-	})
+	args := gen.InsertPassageKeysParams{WikiID: uuid.UUID(w), ChangeID: uuid.UUID(change), Records: data}
+	if err := s.q.InsertPassageKeys(ctx, args); err != nil {
+		return err
+	}
+	return s.q.InsertPassages(ctx, gen.InsertPassagesParams(args))
 }
 
-func (s queries) UpdatePassage(ctx context.Context, w wiki.WikiID, passage wiki.PassageRecord, change wiki.ChangeID) error {
-	rows, err := s.q.UpdatePassage(ctx, gen.UpdatePassageParams{
-		WikiID: uuid.UUID(w), PassageKey: passage.Key, Locator: passage.Locator,
-		Quote: passage.Quote, Prefix: passage.Prefix, Suffix: passage.Suffix,
-		ExternalRef: passage.ExternalRef, Version: passage.Version, Uri: passage.URI, ChangeID: uuid.UUID(change),
-	})
-	if err == nil && rows == 0 {
-		return missing(pgx.ErrNoRows, "passage %q", passage.Key)
+func (s queries) UpdatePassages(ctx context.Context, w wiki.WikiID, passages []wiki.PassageRecord, change wiki.ChangeID) error {
+	data, err := json.Marshal(passages)
+	if err != nil {
+		return err
+	}
+	rows, err := s.q.UpdatePassages(ctx, gen.UpdatePassagesParams{WikiID: uuid.UUID(w), ChangeID: uuid.UUID(change), Records: data})
+	if err == nil && rows != int64(len(passages)) {
+		return &wiki.Error{Code: wiki.CodeNotFound, Message: "a passage to update was not found"}
 	}
 	return err
 }
@@ -668,14 +694,16 @@ func (s queries) ListRelations(ctx context.Context, w wiki.WikiID, filter wiki.R
 }
 
 func (s queries) InsertRelationCitations(ctx context.Context, w wiki.WikiID, relation wiki.RelationID, citations []wiki.Citation) error {
-	for i, citation := range citations {
-		if err := s.q.InsertRelationCitation(ctx, gen.InsertRelationCitationParams{
-			WikiID: uuid.UUID(w), RelationID: uuid.UUID(relation), Ordinal: int32(i + 1), SourceKey: citation.Source, Locator: citation.Locator,
-		}); err != nil {
-			return err
-		}
+	if len(citations) == 0 {
+		return nil
 	}
-	return nil
+	data, err := json.Marshal(citations)
+	if err != nil {
+		return err
+	}
+	return s.q.InsertRelationCitations(ctx, gen.InsertRelationCitationsParams{
+		WikiID: uuid.UUID(w), RelationID: uuid.UUID(relation), Citations: data,
+	})
 }
 
 func (s queries) ListRelationCitations(ctx context.Context, w wiki.WikiID, relations []wiki.RelationID) (map[wiki.RelationID][]wiki.Citation, error) {

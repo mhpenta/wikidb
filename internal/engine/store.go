@@ -394,7 +394,12 @@ func (s *wikiStore) PutPageKind(ctx context.Context, kind wiki.PageKind) error {
 	if kind.Name == "" {
 		return invalid("a page kind needs a name")
 	}
-	return s.db.backend.WithTx(ctx, func(q Queries) error { return q.PutPageKind(ctx, s.id, kind) })
+	return s.db.backend.WithTx(ctx, func(q Queries) error {
+		if err := q.BumpVocabulary(ctx, s.id); err != nil {
+			return err
+		}
+		return q.PutPageKind(ctx, s.id, kind)
+	})
 }
 
 func (s *wikiStore) PageKinds(ctx context.Context) ([]wiki.PageKind, error) {
@@ -409,7 +414,12 @@ func (s *wikiStore) PutRelationType(ctx context.Context, relationType wiki.Relat
 	if relationType.Name == "" {
 		return invalid("a relation type needs a name")
 	}
-	return s.db.backend.WithTx(ctx, func(q Queries) error { return q.PutRelationType(ctx, s.id, relationType) })
+	return s.db.backend.WithTx(ctx, func(q Queries) error {
+		if err := q.BumpVocabulary(ctx, s.id); err != nil {
+			return err
+		}
+		return q.PutRelationType(ctx, s.id, relationType)
+	})
 }
 
 func (s *wikiStore) RelationTypes(ctx context.Context) ([]wiki.RelationType, error) {

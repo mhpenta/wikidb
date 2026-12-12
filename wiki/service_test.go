@@ -77,7 +77,7 @@ func setup(t *testing.T, options wiki.Options) *fixture {
 // run on SQLite. The service must behave the same on both.
 const postgresURL = "WIKIDB_TEST_POSTGRES_URL"
 
-func openStore(t *testing.T) wiki.Store {
+func openStore(t testing.TB) wiki.Store {
 	t.Helper()
 	ctx := context.Background()
 	var db wiki.Store

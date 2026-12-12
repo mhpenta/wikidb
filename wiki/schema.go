@@ -16,7 +16,7 @@ import (
 const (
 	// MaxSchemaBytes limits the JSON Schema of a page kind or a relation type.
 	MaxSchemaBytes = 64 << 10
-	// MaxPropertiesBytes limits the properties of a page or a relation.
+	// MaxPropertiesBytes limits incoming page and relation properties.
 	MaxPropertiesBytes = 64 << 10
 	// maxProblems keeps a validation error small enough for an agent to read.
 	maxProblems = 20
