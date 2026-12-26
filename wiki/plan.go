@@ -17,7 +17,7 @@ const maxWarnings = 30
 type plan struct {
 	ctx     context.Context
 	service *Service
-	store   WikiStore
+	access
 
 	// Revisions follow operation order. An edit can free a name for the next create.
 	revisions []NewRevision
@@ -63,9 +63,9 @@ type plan struct {
 	warnings []Warning
 }
 
-func newPlan(ctx context.Context, service *Service, store WikiStore) *plan {
+func newPlan(ctx context.Context, service *Service, in access) *plan {
 	return &plan{
-		ctx: ctx, service: service, store: store,
+		ctx: ctx, service: service, access: in,
 		byID: map[PageID]*draft{}, left: map[string]*draft{}, claimed: map[string]string{},
 		reused: map[string]PageID{}, targets: map[string]PageID{},
 		sources: map[string]sourceUpdate{}, stored: map[string]Source{}, lookedUp: map[string]bool{}, resolved: map[Citation]bool{},

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -203,7 +204,7 @@ func TestViewOpensThePassageBehindAClaim(t *testing.T) {
 
 	checkRedirect := func(key, want string) {
 		t.Helper()
-		response, err := client.Get(strings.TrimSuffix(endpoint, "/") + citationLink(key, ""))
+		response, err := client.Get(strings.TrimSuffix(endpoint, "/") + "/source?key=" + url.QueryEscape(key) + "&open=passage")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -231,13 +232,13 @@ func TestViewOpensThePassageBehindAClaim(t *testing.T) {
 		[]string{`<a class="view-button" href="https://example.com/h/2">Open passage</a>`, quietDoc, "Locator: Note 7"}, []string{"https://example.com/h/1"})
 
 	// A passage without a usable URL shows its locator and a document link.
-	check("a passage with no link", get(citationLink("filing-1/leases", "")),
+	check("a passage with no link", get("/source?key=filing-1%2Fleases&open=passage"),
 		[]string{primaryDoc, "Locator: Table 3, p. 91", "Reference: highlight:3", "no link of its own"}, []string{"Open passage", "view-button-quiet"})
-	check("a passage with an unsafe link", get(citationLink("filing-1/unsafe", "")),
+	check("a passage with an unsafe link", get("/source?key=filing-1%2Funsafe&open=passage"),
 		[]string{primaryDoc, "Locator: p. 5"}, []string{"Open passage", "javascript:"})
 
 	// The document page shows the cited locator and lists registered passages.
-	check("the document", get(citationLink("filing-1", "p. 2")), []string{
+	check("the document", get("/source?key=filing-1&locator=p.+2&open=passage"), []string{
 		`<a class="view-button" href="https://example.com/filing">Open source</a>`, "Locator: p. 2",
 		`<a href="/source?key=filing-1%2Fcustomers&amp;open=passage">Note 10</a>`, `<a href="/source?key=filing-1%2Fleases&amp;open=passage">Table 3, p. 91</a>`,
 	}, []string{"Open passage", "Open document"})

@@ -16,7 +16,7 @@ func (s *Service) History(ctx context.Context, wiki, page string, list ListReque
 	if err != nil {
 		return List[RevisionInfo]{}, err
 	}
-	found, err := findPage(ctx, in.store, page)
+	found, err := in.findPage(ctx, page)
 	if err != nil {
 		return List[RevisionInfo]{}, err
 	}
@@ -54,7 +54,7 @@ func (s *Service) Diff(ctx context.Context, wiki, page string, from, to int) (Re
 	if err != nil {
 		return RevisionDiff{}, err
 	}
-	found, err := findPage(ctx, in.store, page)
+	found, err := in.findPage(ctx, page)
 	if err != nil {
 		return RevisionDiff{}, err
 	}

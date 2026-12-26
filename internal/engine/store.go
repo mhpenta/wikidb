@@ -13,13 +13,6 @@ import (
 	"github.com/mhpenta/wikidb/wiki"
 )
 
-const (
-	// DefaultListLimit is how many items a list returns when no limit is given.
-	DefaultListLimit = 50
-	// MaxListLimit is the most items one call may return.
-	MaxListLimit = 500
-)
-
 // New builds the full store on top of an engine's operations.
 func New(backend Backend) wiki.SchemaStore {
 	return &database{backend: backend, now: func() time.Time {
@@ -103,15 +96,9 @@ func notFound(err error) bool { return wiki.HasCode(err, wiki.CodeNotFound) }
 // page reads a list request: its limit, and the position its cursor holds. With
 // no cursor the position is the zero value, which every list starts from.
 func page[T any](list wiki.ListRequest) (limit int, after T, err error) {
-	switch {
-	case list.Limit < 0:
-		return 0, after, invalid("limit cannot be negative")
-	case list.Limit > MaxListLimit:
-		return 0, after, &wiki.Error{Code: wiki.CodeLimitExceeded, Message: fmt.Sprintf("limit is at most %d", MaxListLimit)}
-	case list.Limit == 0:
-		limit = DefaultListLimit
-	default:
-		limit = list.Limit
+	limit, err = list.PageSize()
+	if err != nil {
+		return 0, after, err
 	}
 	if list.Cursor == "" {
 		return limit, after, nil

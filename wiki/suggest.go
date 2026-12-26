@@ -77,7 +77,7 @@ func editDistance(a, b string) int {
 //
 // Suggestions are a courtesy. A failure while looking for them is ignored, so
 // it can never hide the error they are attached to.
-func suggestPages(ctx context.Context, store WikiStore, slug string) []string {
+func (in access) suggestPages(ctx context.Context, slug string) []string {
 	var found []string
 	add := func(candidate string) {
 		if candidate != slug && len(found) < maxSuggestions && !slices.Contains(found, candidate) {
@@ -86,12 +86,12 @@ func suggestPages(ctx context.Context, store WikiStore, slug string) []string {
 	}
 	cut := strings.LastIndexByte(slug, '/') + 1
 	name := NormalizeName(slug[cut:])
-	if named, err := store.PagesByName(ctx, name); err == nil {
+	if named, err := in.store.PagesByName(ctx, name); err == nil {
 		for _, page := range named {
 			add(page.Slug)
 		}
 	}
-	if listed, err := store.ListPages(ctx, PageFilter{Prefix: slug[:cut], IncludeArchived: true}, ListRequest{Limit: 200}); err == nil {
+	if listed, err := in.store.ListPages(ctx, PageFilter{Prefix: slug[:cut], IncludeArchived: true}, ListRequest{Limit: 200}); err == nil {
 		slugs := make([]string, len(listed.Items))
 		for i, page := range listed.Items {
 			slugs[i] = page.Slug
@@ -101,7 +101,7 @@ func suggestPages(ctx context.Context, store WikiStore, slug string) []string {
 		}
 	}
 	if len(found) < maxSuggestions && name != "" {
-		if hits, err := store.Search(ctx, name, PageFilter{}, ListRequest{Limit: maxSuggestions}); err == nil {
+		if hits, err := in.search(ctx, name, PageFilter{}, ListRequest{Limit: maxSuggestions}); err == nil {
 			for _, hit := range hits.Items {
 				add(hit.Slug)
 			}

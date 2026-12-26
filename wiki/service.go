@@ -21,6 +21,7 @@ type Service struct {
 	store       Store
 	authorizer  Authorizer
 	resolver    SourceResolver
+	search      SearchProvider
 	afterCommit AfterCommitFunc
 	conventions string
 	home        string
@@ -52,6 +53,9 @@ type Options struct {
 	// Limits bound the size of a change and of what a read returns. Zero
 	// fields take the defaults.
 	Limits Limits
+	// SearchProvider handles full-text page searches. If nil, the service
+	// uses the wiki store's search. Writes always update the store's index.
+	SearchProvider SearchProvider
 }
 
 // Limits bound what one change may hold and how much one read returns. A host
@@ -136,6 +140,7 @@ func New(store Store, options Options) (*Service, error) {
 		store:       store,
 		authorizer:  options.Authorizer,
 		resolver:    options.Resolver,
+		search:      options.SearchProvider,
 		afterCommit: options.AfterCommit,
 		conventions: strings.TrimSpace(options.Conventions),
 		limits:      options.Limits,
@@ -160,6 +165,7 @@ type access struct {
 	principal Principal
 	wiki      Wiki
 	store     WikiStore
+	provider  SearchProvider
 }
 
 // open authenticates the caller, finds the wiki, and asks the Authorizer.
@@ -191,7 +197,7 @@ func (s *Service) open(ctx context.Context, wiki string, permission Permission) 
 	if err := s.authorizer.Authorize(ctx, principal, found, permission); err != nil {
 		return access{}, err
 	}
-	return access{principal: principal, wiki: found, store: s.store.InWiki(found.ID)}, nil
+	return access{principal: principal, wiki: found, store: s.store.InWiki(found.ID), provider: s.search}, nil
 }
 
 // DefinePageKind adds a page kind to a wiki, or replaces the kind with the same

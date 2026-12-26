@@ -46,7 +46,7 @@ func (p *plan) page(slug string) (*draft, error) {
 	if d := p.drafted(slug); d != nil {
 		return d, nil
 	}
-	stored, err := findPage(p.ctx, p.store, slug)
+	stored, err := p.findPage(p.ctx, slug)
 	if err != nil {
 		return nil, err
 	}

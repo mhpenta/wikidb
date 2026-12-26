@@ -33,6 +33,36 @@ toolbox, err := wikitools.New(svc, wikitools.Options{Wiki: "research"})
 - [`store/sqlite`](store/sqlite/) & [`store/postgres`](store/postgres/) — storage backends sharing the [transactional commit engine](internal/engine/commit.go) and [conformance suite](store/storetest/storetest.go).
 - [`wikitools`](wikitools/tools.go) & [`wikimcp`](wikimcp/wikimcp.go) — agent tool definitions (`wiki_overview`, `wiki_find`, `wiki_read`, `wiki_history`, `wiki_edit_page`, `wiki_change`, `wiki_define`) and MCP stdio/HTTP server.
 - [`wikiui`](wikiui/page.go) — embeddable Gomponents fragments and styles for rendering wiki pages, citations, and diffs.
+- [`wikiview`](wikiview/view.go) — the read-only viewer as an `http.Handler`, including navigation and assets.
+
+## Embed the viewer with host search
+
+The host supplies a [`wiki.SearchProvider`](wiki/find.go) and authenticates each request. Its middleware passes `r.WithContext(wiki.WithPrincipal(r.Context(), principal))` to the mux. Here `selected` is the `wiki.Wiki` returned by `store.WikiBySlug`.
+
+```go
+func routes(store wiki.Store, selected wiki.Wiki, auth wiki.Authorizer,
+	index wiki.SearchProvider, conversations http.Handler) (http.Handler, error) {
+	svc, err := wiki.New(store, wiki.Options{Authorizer: auth, SearchProvider: index})
+	if err != nil {
+		return nil, err
+	}
+	viewer, err := wikiview.New(svc, wikiview.Options{
+		Wiki: selected, BasePath: "/wiki",
+		Navigation: []wikiview.Link{{Label: "Conversations", Href: "/conversations"}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/wiki/", viewer)
+	mux.Handle("GET /conversations", conversations)
+	return mux, nil
+}
+```
+
+Pass the same service to `wikitools.New` for MCP. After checking read access, WikiDB passes the caller's context, wiki ID, query, filters, and pagination to the provider. The provider must scope hits to that wiki and apply filters before paging. It returns `wiki.List[wiki.SearchHit]` with plain-text snippets and its own opaque cursor. Exact lookups and lists still use the store.
+
+Omit `SearchProvider` to use SQLite FTS5 or PostgreSQL search. Writes keep the built-in index current either way. Hosts can use `Options.AfterCommit` and `Service.Changes` to maintain their own index.
 
 ## Standalone CLI
 

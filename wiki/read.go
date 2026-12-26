@@ -111,7 +111,7 @@ func (s *Service) Read(ctx context.Context, wiki string, request ReadRequest) (P
 	// Each change advances LastSeq atomically with its revisions and graph.
 	// Bracket the complete view, including relation labels, with both counters.
 	for range 3 {
-		view, readErr := s.readPage(ctx, in.store, request)
+		view, readErr := s.readPage(ctx, in, request)
 		current, err := s.store.Wiki(ctx, in.wiki.ID)
 		if err != nil {
 			return PageView{}, err
@@ -124,9 +124,10 @@ func (s *Service) Read(ctx context.Context, wiki string, request ReadRequest) (P
 	return PageView{}, &Error{Code: CodeConflict, Message: "the wiki changed repeatedly during the read. Retry the request"}
 }
 
-func (s *Service) readPage(ctx context.Context, store WikiStore, request ReadRequest) (PageView, error) {
+func (s *Service) readPage(ctx context.Context, in access, request ReadRequest) (PageView, error) {
+	store := in.store
 	asked := strings.TrimSpace(request.Page)
-	page, err := findPage(ctx, store, asked)
+	page, err := in.findPage(ctx, asked)
 	if err != nil {
 		return PageView{}, err
 	}
@@ -219,7 +220,7 @@ func (s *Service) Backlinks(ctx context.Context, wiki, page string, list ListReq
 	if err != nil {
 		return List[PageSummary]{}, err
 	}
-	found, err := findPage(ctx, in.store, page)
+	found, err := in.findPage(ctx, page)
 	if err != nil {
 		return List[PageSummary]{}, err
 	}

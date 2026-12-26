@@ -9,6 +9,37 @@ import (
 
 const maxQueryRunes = 1000
 
+// SearchProvider searches a host's index of current wiki pages. The service
+// authorizes the caller in ctx for reading wikiID before calling Search.
+// Implementations must be safe for concurrent use and restrict results to
+// that wiki and the given filter, including the archive policy, before paging.
+//
+// Search receives a positive limit and the provider's own opaque cursor.
+// Return hits in rank order with plain-text snippets and an empty NextCursor
+// on the last page. Find propagates errors without retrying against the store.
+type SearchProvider interface {
+	Search(ctx context.Context, wikiID WikiID, query string, filter PageFilter, list ListRequest) (List[SearchHit], error)
+}
+
+// SearchProviderFunc adapts a function to a SearchProvider.
+type SearchProviderFunc func(context.Context, WikiID, string, PageFilter, ListRequest) (List[SearchHit], error)
+
+func (f SearchProviderFunc) Search(ctx context.Context, id WikiID, query string, filter PageFilter, list ListRequest) (List[SearchHit], error) {
+	return f(ctx, id, query, filter, list)
+}
+
+func (in access) search(ctx context.Context, query string, filter PageFilter, list ListRequest) (List[SearchHit], error) {
+	if in.provider == nil {
+		return in.store.Search(ctx, query, filter, list)
+	}
+	limit, err := list.PageSize()
+	if err != nil {
+		return List[SearchHit]{}, err
+	}
+	list.Limit = limit
+	return in.provider.Search(ctx, in.wiki.ID, query, filter, list)
+}
+
 // The problems Find can list.
 const (
 	// ProblemWanted lists the slugs that pages link to and no page has.
@@ -162,7 +193,7 @@ func (s *Service) Find(ctx context.Context, wiki string, request FindRequest) (F
 		}
 
 	case request.Query != "":
-		listed, err := in.store.Search(ctx, request.Query, request.PageFilter, request.ListRequest)
+		listed, err := in.search(ctx, request.Query, request.PageFilter, request.ListRequest)
 		if err != nil {
 			return FindResult{}, err
 		}
@@ -229,7 +260,7 @@ func resolveName(ctx context.Context, store WikiStore, name string) ([]FoundPage
 
 // findPage finds the page a slug names, following a redirect. A slug that names
 // no page is refused with the slugs the caller may have meant.
-func findPage(ctx context.Context, store WikiStore, slug string) (Page, error) {
+func (in access) findPage(ctx context.Context, slug string) (Page, error) {
 	slug = strings.TrimSpace(slug)
 	if slug == "" {
 		return Page{}, invalid("name a page by its slug")
@@ -237,10 +268,10 @@ func findPage(ctx context.Context, store WikiStore, slug string) (Page, error) {
 	if err := checkText("the page slug", slug, 0); err != nil {
 		return Page{}, err
 	}
-	page, err := store.PageBySlug(ctx, slug)
+	page, err := in.store.PageBySlug(ctx, slug)
 	if HasCode(err, CodeNotFound) {
 		missing := &Error{Code: CodeNotFound, Message: fmt.Sprintf("no page has the slug %q", slug), Details: map[string]any{"page": slug}}
-		if suggestions := suggestPages(ctx, store, slug); len(suggestions) > 0 {
+		if suggestions := in.suggestPages(ctx, slug); len(suggestions) > 0 {
 			missing.Message += ". Close matches: " + strings.Join(suggestions, ", ")
 			missing.Details["suggestions"] = suggestions
 		}

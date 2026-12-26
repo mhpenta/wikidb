@@ -146,7 +146,7 @@ func (s *Service) Relations(ctx context.Context, wiki string, request RelationsR
 		}
 	}
 	if strings.TrimSpace(request.Page) != "" {
-		page, err := findPage(ctx, in.store, request.Page)
+		page, err := in.findPage(ctx, request.Page)
 		if err != nil {
 			return List[RelationView]{}, err
 		}

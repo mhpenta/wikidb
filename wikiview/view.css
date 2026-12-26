@@ -49,7 +49,7 @@ a:hover { color: var(--kb-ink); }
 }
 .view-mark::before { top: .55rem; }
 .view-mark::after { top: .97rem; }
-.view-nav { display: flex; align-items: center; gap: .3rem; }
+.view-nav { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; overflow-wrap: anywhere; }
 .view-nav a {
   color: var(--kb-muted);
   text-decoration: none;

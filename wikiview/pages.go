@@ -1,4 +1,4 @@
-package cli
+package wikiview
 
 import (
 	"context"
@@ -18,7 +18,7 @@ import (
 
 const viewerPageSize = 30
 
-func (v viewer) home(w http.ResponseWriter, r *http.Request) {
+func (v *viewer) home(w http.ResponseWriter, r *http.Request) {
 	overview, err := v.service.Overview(r.Context(), v.wiki.Slug)
 	if err != nil {
 		v.problem(w, r, err)
@@ -29,14 +29,14 @@ func (v viewer) home(w http.ResponseWriter, r *http.Request) {
 		pages += count
 	}
 	stats := h.Nav(h.Class("view-metrics"), h.Aria("label", "Wiki totals"),
-		metric(pages, "Pages", "/browse"),
+		metric(pages, "Pages", v.base+"/browse"),
 		metric(overview.Stats.Sources, "Sources", ""),
 		metric(overview.Stats.Relations, "Current relations", ""),
 	)
 	var home g.Node
 	if overview.Home.Missing {
 		home = h.Section(h.Class("view-card"), h.H1(g.Text(v.wiki.Name)),
-			h.P(g.Text("This wiki has no home page yet.")), h.A(h.Href("/browse"), g.Text("Browse pages")),
+			h.P(g.Text("This wiki has no home page yet.")), h.A(h.Href(v.base+"/browse"), g.Text("Browse pages")),
 		)
 	} else {
 		page, err := v.service.Read(r.Context(), v.wiki.Slug, wiki.ReadRequest{Page: overview.Home.Slug, Full: true})
@@ -44,7 +44,7 @@ func (v viewer) home(w http.ResponseWriter, r *http.Request) {
 			v.problem(w, r, err)
 			return
 		}
-		home = wikiui.Page(page, viewerLinks)
+		home = wikiui.Page(page, v.links())
 	}
 	kinds := make([]string, 0, len(overview.Stats.Pages))
 	for kind := range overview.Stats.Pages {
@@ -54,7 +54,7 @@ func (v viewer) home(w http.ResponseWriter, r *http.Request) {
 	v.render(w, http.StatusOK, "Overview", "home", stats, home,
 		g.If(len(kinds) > 0, h.Nav(h.Class("view-kind-links"), h.Aria("label", "Page kinds"),
 			g.Map(kinds, func(kind string) g.Node {
-				return h.A(h.Href(viewLink("/browse", url.Values{"kind": {kind}})),
+				return h.A(h.Href(v.link("/browse", url.Values{"kind": {kind}})),
 					g.Textf("%s (%d)", readableKind(kind), overview.Stats.Pages[kind]))
 			}),
 		)),
@@ -71,7 +71,7 @@ func metric(count int, label, href string) g.Node {
 
 func readableKind(kind string) string { return strings.ReplaceAll(kind, "_", " ") }
 
-func (v viewer) findPages(ctx context.Context, term, kind, tag, cursor string) (wiki.FindResult, error) {
+func (v *viewer) findPages(ctx context.Context, term, kind, tag, cursor string) (wiki.FindResult, error) {
 	// A registered ID is exact. If there is no match, keep searching the text,
 	// since a colon can also appear in a title or passage.
 	scheme, value, hasID := strings.Cut(strings.TrimSpace(term), ":")
@@ -102,7 +102,7 @@ func (v viewer) findPages(ctx context.Context, term, kind, tag, cursor string) (
 	})
 }
 
-func (v viewer) browse(w http.ResponseWriter, r *http.Request) {
+func (v *viewer) browse(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	term, kind, tag := query.Get("q"), query.Get("kind"), query.Get("tag")
 	result, err := v.findPages(r.Context(), term, kind, tag, query.Get("cursor"))
@@ -115,7 +115,7 @@ func (v viewer) browse(w http.ResponseWriter, r *http.Request) {
 		v.problem(w, r, err)
 		return
 	}
-	form := h.Form(h.Class("view-filters"), h.Method("get"), h.Action("/browse"),
+	form := h.Form(h.Class("view-filters"), h.Method("get"), h.Action(v.base+"/browse"),
 		h.Label(h.For("q"), g.Text("Search pages"),
 			h.Input(h.ID("q"), h.Type("search"), h.Name("q"), h.Value(term), h.Placeholder("Text or ID (e.g. ticker:ABC)"))),
 		h.Label(h.For("kind"), g.Text("Page kind"),
@@ -133,14 +133,14 @@ func (v viewer) browse(w http.ResponseWriter, r *http.Request) {
 	var next g.Node
 	if result.NextCursor != "" {
 		query.Set("cursor", result.NextCursor)
-		next = h.A(h.Class("view-button"), h.Href(viewLink("/browse", query)), g.Text("Next results"))
+		next = h.A(h.Class("view-button"), h.Href(v.link("/browse", query)), g.Text("Next results"))
 	}
 	v.render(w, http.StatusOK, "Pages", "browse", h.H1(h.Class("view-title"), g.Text("Pages")), form,
 		g.If(len(result.Pages) == 0, h.P(h.Class("view-card"), g.Text("No pages match these filters."))),
 		h.Ul(h.Class("view-results"), g.Map(result.Pages, func(page wiki.FoundPage) g.Node {
 			return h.Li(h.Class("view-card"),
 				h.P(h.Class("view-meta"), g.Text(readableKind(page.Kind))),
-				h.H2(h.A(h.Href(pageLink(page.Slug, "")), g.Text(page.Title))),
+				h.H2(h.A(h.Href(v.pageLink(page.Slug, "")), g.Text(page.Title))),
 				g.If(page.Summary != "", h.P(g.Text(page.Summary))),
 				g.If(page.Snippet != "" && page.Snippet != page.Summary, h.P(h.Class("view-muted"), g.Text(page.Snippet))),
 			)
@@ -149,7 +149,7 @@ func (v viewer) browse(w http.ResponseWriter, r *http.Request) {
 	)
 }
 
-func (v viewer) page(w http.ResponseWriter, r *http.Request) {
+func (v *viewer) page(w http.ResponseWriter, r *http.Request) {
 	revision, err := queryNumber(r, "revision")
 	if err != nil {
 		v.problem(w, r, err)
@@ -165,16 +165,16 @@ func (v viewer) page(w http.ResponseWriter, r *http.Request) {
 	}
 	v.render(w, http.StatusOK, page.Title, "browse",
 		h.Nav(h.Class("view-actions"), h.Aria("label", "Page"),
-			h.A(h.Href("/browse"), g.Text("All pages")),
-			h.A(h.Href(viewLink("/history/"+page.Slug, nil)), g.Text("History")),
-			g.If(section != "", h.A(h.Href(revisionLink(page.Slug, page.Revision)), g.Text("Full revision"))),
-			g.If(page.Revision < page.CurrentRevision, h.A(h.Href(pageLink(page.Slug, "")), g.Text("Latest revision"))),
+			h.A(h.Href(v.base+"/browse"), g.Text("All pages")),
+			h.A(h.Href(v.link("/history/"+page.Slug, nil)), g.Text("History")),
+			g.If(section != "", h.A(h.Href(v.revisionLink(page.Slug, page.Revision)), g.Text("Full revision"))),
+			g.If(page.Revision < page.CurrentRevision, h.A(h.Href(v.pageLink(page.Slug, "")), g.Text("Latest revision"))),
 		),
-		wikiui.Page(page, viewerLinks),
+		wikiui.Page(page, v.links()),
 	)
 }
 
-func (v viewer) history(w http.ResponseWriter, r *http.Request) {
+func (v *viewer) history(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	page, err := v.service.Read(r.Context(), v.wiki.Slug, wiki.ReadRequest{Page: slug})
 	if err != nil {
@@ -189,25 +189,25 @@ func (v viewer) history(w http.ResponseWriter, r *http.Request) {
 	}
 	var next g.Node
 	if history.NextCursor != "" {
-		next = h.A(h.Class("view-button"), h.Href(viewLink("/history/"+page.Slug, url.Values{"cursor": {history.NextCursor}})), g.Text("Older revisions"))
+		next = h.A(h.Class("view-button"), h.Href(v.link("/history/"+page.Slug, url.Values{"cursor": {history.NextCursor}})), g.Text("Older revisions"))
 	}
 	v.render(w, http.StatusOK, "History", "browse",
-		h.Div(h.Class("view-actions"), h.A(h.Href(pageLink(page.Slug, "")), g.Text(page.Title))),
+		h.Div(h.Class("view-actions"), h.A(h.Href(v.pageLink(page.Slug, "")), g.Text(page.Title))),
 		h.H1(h.Class("view-title"), g.Text("Revision history")),
 		h.Ul(h.Class("view-results"), g.Map(history.Items, func(revision wiki.RevisionInfo) g.Node {
 			return h.Li(h.Class("view-card"),
 				h.P(h.Class("view-meta"), g.Textf("Revision %d", revision.Number)),
 				h.H2(g.Text(revision.Reason)), byline(revision.Actor, revision.Agent, revision.CreatedAt),
 				h.Div(h.Class("view-actions"),
-					h.A(h.Href(revisionLink(page.Slug, revision.Number)), g.Text("Read revision")),
-					h.A(h.Href(diffLink(page.Slug, revision.Number)), g.Text("View diff")),
+					h.A(h.Href(v.revisionLink(page.Slug, revision.Number)), g.Text("Read revision")),
+					h.A(h.Href(v.diffLink(page.Slug, revision.Number)), g.Text("View diff")),
 				),
 			)
 		})), next,
 	)
 }
 
-func (v viewer) diff(w http.ResponseWriter, r *http.Request) {
+func (v *viewer) diff(w http.ResponseWriter, r *http.Request) {
 	from, err := queryNumber(r, "from")
 	if err != nil {
 		v.problem(w, r, err)
@@ -225,16 +225,16 @@ func (v viewer) diff(w http.ResponseWriter, r *http.Request) {
 	}
 	v.render(w, http.StatusOK, "Revision diff", "",
 		h.Nav(h.Class("view-actions"), h.Aria("label", "Revision diff"),
-			h.A(h.Href(pageLink(diff.Page, "")), g.Text("Current page")),
-			h.A(h.Href(viewLink("/history/"+diff.Page, nil)), g.Text("History")),
-			h.A(h.Href(revisionLink(diff.Page, diff.To)), g.Text("Read this revision")),
+			h.A(h.Href(v.pageLink(diff.Page, "")), g.Text("Current page")),
+			h.A(h.Href(v.link("/history/"+diff.Page, nil)), g.Text("History")),
+			h.A(h.Href(v.revisionLink(diff.Page, diff.To)), g.Text("Read this revision")),
 		),
 		h.H1(h.Class("view-title"), g.Text(diff.Page)),
 		wikiui.RevisionDiff(diff),
 	)
 }
 
-func (v viewer) activity(w http.ResponseWriter, r *http.Request) {
+func (v *viewer) activity(w http.ResponseWriter, r *http.Request) {
 	after, err := queryNumber(r, "after")
 	if err != nil {
 		v.problem(w, r, err)
@@ -247,17 +247,17 @@ func (v viewer) activity(w http.ResponseWriter, r *http.Request) {
 	}
 	var next g.Node
 	if len(feed.Changes) == viewerPageSize {
-		next = h.A(h.Class("view-button"), h.Href(viewLink("/activity", url.Values{"after": {strconv.FormatInt(feed.Next, 10)}})), g.Text("Later changes"))
+		next = h.A(h.Class("view-button"), h.Href(v.link("/activity", url.Values{"after": {strconv.FormatInt(feed.Next, 10)}})), g.Text("Later changes"))
 	}
 	v.render(w, http.StatusOK, "Activity", "activity",
 		h.H1(h.Class("view-title"), g.Text("Activity")),
-		g.If(after > 0, h.P(h.Class("view-actions"), h.A(h.Href("/activity"), g.Text("First changes")))),
+		g.If(after > 0, h.P(h.Class("view-actions"), h.A(h.Href(v.base+"/activity"), g.Text("First changes")))),
 		g.If(len(feed.Changes) == 0, h.P(h.Class("view-card"), g.Text("No changes to show."))),
-		h.Ol(h.Class("view-activity"), g.Map(feed.Changes, changeCard)), next,
+		h.Ol(h.Class("view-activity"), g.Map(feed.Changes, v.changeCard)), next,
 	)
 }
 
-func changeCard(change wiki.ChangeRecord) g.Node {
+func (v *viewer) changeCard(change wiki.ChangeRecord) g.Node {
 	summary := []string{}
 	if n := len(change.Pages); n > 0 {
 		summary = append(summary, quantity(n, "page", "pages"))
@@ -287,15 +287,15 @@ func changeCard(change wiki.ChangeRecord) g.Node {
 			h.Summary(g.Text("Pages in this change")),
 			h.Ul(h.Class("view-change-pages"), g.Map(change.Pages, func(page wiki.PageResult) g.Node {
 				return h.Li(
-					h.A(h.Href(revisionLink(page.Slug, page.Revision)), g.Text(page.Slug)),
-					h.A(h.Href(diffLink(page.Slug, page.Revision)), g.Textf("Revision %d diff", page.Revision)),
+					h.A(h.Href(v.revisionLink(page.Slug, page.Revision)), g.Text(page.Slug)),
+					h.A(h.Href(v.diffLink(page.Slug, page.Revision)), g.Textf("Revision %d diff", page.Revision)),
 				)
 			})),
 		)),
 		g.If(len(change.Sources)+len(change.Passages) > 0, h.Details(
 			h.Summary(g.Text("Sources in this change")),
 			h.Ul(h.Class("view-source-list"), g.Map(slices.Concat(change.Sources, change.Passages), func(key string) g.Node {
-				return h.Li(h.A(h.Href(sourceLink(key, "")), g.Text(key)))
+				return h.Li(h.A(h.Href(v.sourceLink(key, "")), g.Text(key)))
 			})),
 		)),
 		g.If(len(change.PassageURIs) > 0, h.Details(g.Attr("open"),
@@ -308,7 +308,7 @@ func changeCard(change wiki.ChangeRecord) g.Node {
 				if to == "" {
 					to = "no link"
 				}
-				return h.Li(h.A(h.Href(sourceLink(link.Passage, "")), g.Text(link.Passage)), h.Span(g.Textf("%s → %s", from, to)))
+				return h.Li(h.A(h.Href(v.sourceLink(link.Passage, "")), g.Text(link.Passage)), h.Span(g.Textf("%s → %s", from, to)))
 			})),
 		)),
 		g.If(len(change.Warnings) > 0, h.Details(
@@ -347,7 +347,7 @@ func externalURL(raw string) (string, bool) {
 // source shows the evidence behind a citation. When a citation has a passage
 // URL, opening the citation goes directly there. The source details remain
 // available for inspecting the evidence and for citations with only a locator.
-func (v viewer) source(w http.ResponseWriter, r *http.Request) {
+func (v *viewer) source(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	key, locator := query.Get("key"), query.Get("locator")
 	cited, err := v.service.Source(r.Context(), v.wiki.Slug, key, locator)
@@ -384,7 +384,7 @@ func (v viewer) source(w http.ResponseWriter, r *http.Request) {
 		v.render(w, http.StatusOK, cited.Title, "", h.Section(h.Class("view-card view-source"),
 			h.P(h.Class("view-meta"), g.Text(passage.Key)),
 			h.H1(h.Class("view-title"), g.Text(cited.Title)),
-			h.P(g.Text("Passage of "), h.A(h.Href(sourceLink(cited.Key, "")), g.Text(cited.Key))),
+			h.P(g.Text("Passage of "), h.A(h.Href(v.sourceLink(cited.Key, "")), g.Text(cited.Key))),
 			h.P(g.Textf("Locator: %s", passage.Locator)),
 			g.If(locator != "" && locator != passage.Locator, h.P(g.Textf("Cited at: %s", locator))),
 			g.If(passage.Quote != "", h.BlockQuote(h.Class("view-quote"),
@@ -412,11 +412,11 @@ func (v viewer) source(w http.ResponseWriter, r *http.Request) {
 	if len(passages.Items) > 0 {
 		var next g.Node
 		if passages.NextCursor != "" {
-			next = h.P(h.A(h.Href(viewLink("/source", url.Values{"key": {cited.Key}, "cursor": {passages.NextCursor}})), g.Text("More passages")))
+			next = h.P(h.A(h.Href(v.link("/source", url.Values{"key": {cited.Key}, "cursor": {passages.NextCursor}})), g.Text("More passages")))
 		}
 		registered = h.Section(h.Class("view-passages"), h.H2(g.Text("Passages")),
 			h.Ul(g.Map(passages.Items, func(passage wiki.PassageRecord) g.Node {
-				return h.Li(h.A(h.Href(citationLink(passage.Key, "")), g.Text(passage.Locator)),
+				return h.Li(h.A(h.Href(v.citationLink(passage.Key, "")), g.Text(passage.Locator)),
 					h.Span(h.Class("view-muted"), g.Text(" · "+passage.Key)))
 			})), next)
 	}

@@ -77,7 +77,7 @@ func (s *Service) Apply(ctx context.Context, wiki string, change Change) (Change
 		}
 	}
 
-	p := newPlan(ctx, s, in.store)
+	p := newPlan(ctx, s, in)
 	prepared, err := p.prepare(change.Operations)
 	if err != nil {
 		if canReplay {

@@ -122,6 +122,21 @@ type ListRequest struct {
 	Cursor string `json:"cursor,omitempty"`
 }
 
+// PageSize validates the limit used by the built-in stores and SearchProvider.
+// A zero limit selects 50 items. A request can ask for at most 500.
+func (r ListRequest) PageSize() (int, error) {
+	switch {
+	case r.Limit < 0:
+		return 0, invalid("limit cannot be negative")
+	case r.Limit > 500:
+		return 0, &Error{Code: CodeLimitExceeded, Message: "limit is at most 500"}
+	case r.Limit == 0:
+		return 50, nil
+	default:
+		return r.Limit, nil
+	}
+}
+
 // List is one page of results. An empty NextCursor means there are no more.
 type List[T any] struct {
 	Items      []T    `json:"items"`

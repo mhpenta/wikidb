@@ -1,6 +1,6 @@
 // Package wiki is the domain of an agent-maintained wiki: pages, revisions, links,
 // typed relations, sources, and the atomic changes that write them. It also holds
-// the contracts a host supplies: Store, Authorizer and SourceResolver.
+// the contracts a host supplies: Store, Authorizer, SourceResolver and SearchProvider.
 //
 // Service holds the rules. Its Apply turns a Change into one commit: it resolves
 // slugs, applies edits, reads links and citations from each new body, checks the

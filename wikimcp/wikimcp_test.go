@@ -87,6 +87,11 @@ type env struct {
 
 func setup(t *testing.T) *env {
 	t.Helper()
+	return setupWithSearch(t, nil)
+}
+
+func setupWithSearch(t *testing.T, provider wiki.SearchProvider) *env {
+	t.Helper()
 	ctx := context.Background()
 	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "wiki.db"), sqlite.Options{})
 	if err != nil {
@@ -99,7 +104,7 @@ func setup(t *testing.T) *env {
 	if _, err := db.CreateWiki(ctx, "research", "Research"); err != nil {
 		t.Fatal(err)
 	}
-	service, err := wiki.New(db, wiki.Options{Authorizer: readersOnlyRead})
+	service, err := wiki.New(db, wiki.Options{Authorizer: readersOnlyRead, SearchProvider: provider})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,6 +231,25 @@ func (e *env) seeded() *sdkmcp.ClientSession {
 	ok(e.t, session, "wiki_define", `{"page_kinds": [{"name": "company", "description": "A business."}]}`)
 	ok(e.t, session, "wiki_change", seed)
 	return session
+}
+
+func TestFindUsesHostSearchOverHTTP(t *testing.T) {
+	e := setupWithSearch(t, wiki.SearchProviderFunc(func(ctx context.Context, id wiki.WikiID, query string, filter wiki.PageFilter, list wiki.ListRequest) (wiki.List[wiki.SearchHit], error) {
+		p, err := wiki.PrincipalFrom(ctx)
+		if err != nil || p.Actor != "ana" || id.IsZero() || query != "wind" || filter.Tag != "power" || list.Cursor != "from-index" || list.Limit != 1 {
+			t.Errorf("search call: %+v, %v, %q, %+v, %+v", p, id, query, filter, list)
+		}
+		return wiki.List[wiki.SearchHit]{
+			Items:      []wiki.SearchHit{{PageSummary: wiki.PageSummary{Slug: "offshore", Title: "Offshore"}, Snippet: "Wind generation"}},
+			NextCursor: "next-from-index",
+		}, nil
+	}))
+	client := connect(t, e.web, anaToken)
+	got := ok(t, client, "wiki_find", `{"query":"wind","tag":"power","cursor":"from-index","limit":1}`)
+	if got["count"] != float64(1) || at(got, "pages", 0, "slug") != "offshore" ||
+		at(got, "pages", 0, "snippet") != "Wind generation" || got["next_cursor"] != "next-from-index" {
+		t.Errorf("wiki_find: %v", got)
+	}
 }
 
 func TestAClientSeesTheToolsAsBuilt(t *testing.T) {
