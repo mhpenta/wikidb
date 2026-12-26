@@ -2,6 +2,7 @@ package wikiview_test
 
 import (
 	"context"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +15,8 @@ import (
 	"github.com/mhpenta/wikidb/wikiview"
 )
 
-func TestMountedViewer(t *testing.T) {
+func newViewerService(t *testing.T, search wiki.SearchProvider) (context.Context, *wiki.Service, wiki.Wiki) {
+	t.Helper()
 	ctx := wiki.WithPrincipal(t.Context(), wiki.Principal{Actor: "reader"})
 	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "wiki.db"), sqlite.Options{})
 	if err != nil {
@@ -28,7 +30,6 @@ func TestMountedViewer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	calls := 0
 	service, err := wiki.New(store, wiki.Options{
 		Authorizer: wiki.AuthorizerFunc(func(_ context.Context, p wiki.Principal, w wiki.Wiki, _ wiki.Permission) error {
 			if p.Actor != "reader" || w.ID != selected.ID {
@@ -36,18 +37,7 @@ func TestMountedViewer(t *testing.T) {
 			}
 			return nil
 		}),
-		SearchProvider: wiki.SearchProviderFunc(func(ctx context.Context, id wiki.WikiID, q string, filter wiki.PageFilter, list wiki.ListRequest) (wiki.List[wiki.SearchHit], error) {
-			calls++
-			p, err := wiki.PrincipalFrom(ctx)
-			if err != nil || p.Actor != "reader" || id != selected.ID || q != "wind" ||
-				filter != (wiki.PageFilter{Kind: "asset", Tag: "power"}) || list != (wiki.ListRequest{Limit: 30, Cursor: "after/1"}) {
-				t.Fatalf("unexpected search: %+v %v %q %+v %+v", p, id, q, filter, list)
-			}
-			return wiki.List[wiki.SearchHit]{
-				Items:      []wiki.SearchHit{{PageSummary: wiki.PageSummary{Slug: "assets/north", Title: "North"}, Snippet: "Wind <farm>"}},
-				NextCursor: "after/2+",
-			}, nil
-		}),
+		SearchProvider: search,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +45,26 @@ func TestMountedViewer(t *testing.T) {
 	if err := service.DefinePageKind(ctx, selected.Slug, wiki.PageKind{Name: "asset"}); err != nil {
 		t.Fatal(err)
 	}
-	_, err = service.Apply(ctx, selected.Slug, wiki.Change{Reason: "Add a page", Operations: []wiki.Operation{
+	return ctx, service, selected
+}
+
+func TestMountedViewer(t *testing.T) {
+	calls := 0
+	var selected wiki.Wiki
+	search := wiki.SearchProviderFunc(func(ctx context.Context, id wiki.WikiID, q string, filter wiki.PageFilter, list wiki.ListRequest) (wiki.List[wiki.SearchHit], error) {
+		calls++
+		p, err := wiki.PrincipalFrom(ctx)
+		if err != nil || p.Actor != "reader" || id != selected.ID || q != "wind" ||
+			filter != (wiki.PageFilter{Kind: "asset", Tag: "power"}) || list != (wiki.ListRequest{Limit: 30, Cursor: "after/1"}) {
+			t.Fatalf("unexpected search: %+v %v %q %+v %+v", p, id, q, filter, list)
+		}
+		return wiki.List[wiki.SearchHit]{
+			Items:      []wiki.SearchHit{{PageSummary: wiki.PageSummary{Slug: "assets/north", Title: "North"}, Snippet: "Wind <farm>"}},
+			NextCursor: "after/2+",
+		}, nil
+	})
+	ctx, service, selected := newViewerService(t, search)
+	_, err := service.Apply(ctx, selected.Slug, wiki.Change{Reason: "Add a page", Operations: []wiki.Operation{
 		{CreatePage: &wiki.CreatePage{
 			Slug: "assets/north", Kind: "asset", Content: wiki.Content{Title: "North", Body: "See [[assets/south]].", Tags: []string{"power"}},
 			ExternalIDs: []wiki.ExternalID{{Scheme: "register", Value: "123"}},
@@ -111,6 +120,79 @@ func TestMountedViewer(t *testing.T) {
 	get(ctx, "/wiki/activity", http.StatusOK, `href="/wiki/diff/assets/north?to=1`)
 	if calls != 1 {
 		t.Errorf("search provider called %d times, want one text search", calls)
+	}
+}
+
+func TestViewerClipboard(t *testing.T) {
+	ctx, service, selected := newViewerService(t, nil)
+	const original = "## First\n\nSee [[assets/field|Field]] [@survey].\n\n## Sample\n\n~~~go\n\tvar x = \"世界 & </template>\"  \n~~~\n"
+	current := "New body"
+	apply := func(ops ...wiki.Operation) {
+		t.Helper()
+		if _, err := service.Apply(ctx, selected.Slug, wiki.Change{Reason: "Change page", Operations: ops}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(
+		wiki.Operation{PutSource: &wiki.PutSource{Source: wiki.Source{Key: "survey", Title: "Survey"}}},
+		wiki.Operation{CreatePage: &wiki.CreatePage{Slug: "home", Kind: "asset", Content: wiki.Content{Title: "Guide", Body: original}}},
+	)
+	apply(wiki.Operation{EditPage: &wiki.EditPage{Page: "home", ExpectedRevision: 1, Edits: []wiki.Edit{{SetBody: &current}}}})
+	const base = "/hub/research/wiki"
+	view, err := wikiview.New(service, wikiview.Options{Wiki: selected, BasePath: base + "/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle(base+"/", view)
+	get := func(ctx context.Context, path string, status int, want ...string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != status {
+			t.Fatalf("%s: %d: %s", path, rec.Code, rec.Body)
+		}
+		for _, piece := range want {
+			if !strings.Contains(rec.Body.String(), piece) {
+				t.Errorf("%s missing %q", path, piece)
+			}
+		}
+		return rec
+	}
+	get(ctx, "/", 200, "<template>New body</template>")
+	get(ctx, "/pages/home", 200, "<template>New body</template>")
+	const historical = "/pages/home?revision=1"
+	raw := "<template>" + html.EscapeString(original) + "</template>"
+	full := get(ctx, historical, 200, raw, `src="/hub/research/wiki/assets/view.js"`, `class="view-theme" hidden`, `class="kb-copy" hidden aria-label="Copy Markdown"`, `<pre tabindex="0"`)
+	section := get(ctx, historical+"&section=Sample", 200, raw, `aria-label="Copy code"`)
+	if strings.Contains(section.Body.String(), `id="first"`) {
+		t.Error("a section view rendered the full page")
+	}
+	var previous string
+	for _, response := range []*httptest.ResponseRecorder{full, section} {
+		policy := response.Header().Get("Content-Security-Policy")
+		_, nonce, _ := strings.Cut(policy, "script-src 'nonce-")
+		nonce, _, _ = strings.Cut(nonce, "'")
+		if nonce == "" || nonce == previous || !strings.Contains(response.Body.String(), `nonce="`+nonce+`"`) ||
+			!strings.Contains(policy, "default-src 'none'") || strings.Contains(policy, "unsafe-") {
+			t.Errorf("unexpected viewer policy %q", policy)
+		}
+		previous = nonce
+	}
+	denied := get(t.Context(), historical, 403)
+	if strings.Contains(denied.Body.String(), "Field") || strings.Contains(denied.Body.String(), "template") {
+		t.Error("unauthorized request exposed clipboard content")
+	}
+	apply(wiki.Operation{MovePage: &wiki.MovePage{Page: "home", NewSlug: "old-guide"}})
+	apply(wiki.Operation{CreatePage: &wiki.CreatePage{Slug: "home", Kind: "asset", Content: wiki.Content{Title: "Replacement", Body: "Other page"}}})
+	get(ctx, "/pages/old-guide?revision=1&section=Sample", 200, raw)
+	get(ctx, historical, 200, "<template>Other page</template>")
+
+	get(ctx, "/assets/view.css", 200, ":root[data-theme=dark]", "prefers-color-scheme: dark", ":root:not([data-theme=light])", "overflow-x: auto", "white-space: pre;")
+	script := get(ctx, "/assets/view.js", 200, "navigator.clipboard.writeText", "Copied ✓", "field.select()")
+	if typ := script.Header().Get("Content-Type"); typ != "text/javascript; charset=utf-8" {
+		t.Errorf("script content type %q", typ)
 	}
 }
 

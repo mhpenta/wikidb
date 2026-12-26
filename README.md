@@ -64,6 +64,37 @@ Pass the same service to `wikitools.New` for MCP. After checking read access, Wi
 
 Omit `SearchProvider` to use SQLite FTS5 or PostgreSQL search. Writes keep the built-in index current either way. Hosts can use `Options.AfterCommit` and `Service.Changes` to maintain their own index.
 
+## Code and clipboard
+
+Both `wikidb view` and `wikiview.New` render standard Markdown code blocks. Add a language to highlight a sample, or use `text` for a reusable prompt.
+
+````markdown
+```sh
+wikidb view --db research.sqlite --wiki research
+```
+
+```text
+Summarize the document in three sentences.
+Keep the original [[wiki links]] and [@citation] keys.
+```
+````
+
+Code blocks scroll horizontally and have a **Copy** button. Inline code stays inline. **Copy Markdown** copies the stored body of the displayed revision, including links and citations. From a section it copies the entire revision. The sidebar and citation cards also let readers copy JSON properties, identifiers, citation keys and quotes.
+
+The viewer serves its CSS and JavaScript under `BasePath`, including nested mounts such as `/hub/wiki`. It follows the system color scheme and remembers a light or dark override per mount. If the clipboard is unavailable, the viewer selects the text for manual copying. With JavaScript disabled, code remains highlighted and selectable and the interactive controls stay hidden.
+
+For custom Go layouts, serve `wikiui.Stylesheet()` and load the mounted viewer's script (for example, `<script defer src="/hub/wiki/assets/view.js"></script>`) under your site's CSP. The script enables the buttons without changing the host theme. Keep the path visible for manual selection.
+
+```go
+content := g.Group{
+	wikiui.CodeBlock("sh", command),
+	h.Code(g.Text(path)),
+	wikiui.CopyButton("Copy path", path),
+}
+```
+
+[Chroma](https://github.com/alecthomas/chroma) highlights code on the server, including aliases such as `rs`, `py`, `js`, `ts` and `sh`. Unlabeled and indented blocks, unknown languages and samples over 64 KiB render as plain code. Core `wiki` users do not compile Chroma. To omit it from UI builds while keeping the toolbars and copying, use `go build -tags wikidb_nohighlight ./cmd/wikidb`.
+
 ## Standalone CLI
 
 [`cmd/wikidb`](cmd/wikidb/main.go) is a small reference CLI for running a local wiki, serving MCP (`stdio` or HTTP `serve`), and opening the read-only viewer (`view`). Requires Go 1.27.4+:

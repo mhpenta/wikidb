@@ -4,6 +4,7 @@ package wikiview
 
 import (
 	"bytes"
+	"crypto/rand"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -24,6 +25,15 @@ import (
 
 //go:embed view.css
 var viewerCSS string
+
+//go:embed view.js
+var viewerJS string
+
+var stylesheet = wikiui.Stylesheet() + "\n" + viewerCSS +
+	wikiui.DarkTheme().CSS(":root[data-theme=dark]") +
+	"@media (prefers-color-scheme: dark) {\n" + wikiui.DarkTheme().CSS(":root:not([data-theme=light])") + "}\n"
+
+const contentPolicy = "default-src 'none'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 // Options configures a viewer. Wiki.Slug selects the wiki in the service
 // and Wiki.Name is the title shown in the header, defaulting to the slug.
@@ -98,10 +108,14 @@ func (v *viewer) routes() http.Handler {
 	get("/source", v.source)
 	get("/assets/view.css", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-		_, _ = io.WriteString(w, wikiui.Stylesheet()+"\n"+viewerCSS)
+		_, _ = io.WriteString(w, stylesheet)
+	})
+	get("/assets/view.js", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		_, _ = io.WriteString(w, viewerJS)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", contentPolicy)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -186,6 +200,7 @@ func (v *viewer) problem(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func (v *viewer) render(w http.ResponseWriter, status int, title, active string, content ...g.Node) {
+	nonce := rand.Text()
 	tab := func(label, href, key string) g.Node {
 		return h.A(h.Href(href), g.If(active == key, h.Aria("current", "page")), g.Text(label))
 	}
@@ -195,6 +210,7 @@ func (v *viewer) render(w http.ResponseWriter, status int, title, active string,
 			h.Meta(h.Name("viewport"), h.Content("width=device-width, initial-scale=1")),
 			h.TitleEl(g.Text(title+" · "+v.wiki.Name)),
 			h.Link(h.Rel("stylesheet"), h.Href(v.base+"/assets/view.css")),
+			h.Script(h.Src(v.base+"/assets/view.js"), g.Attr("nonce", nonce), g.Attr("data-viewer")),
 		),
 		h.Body(
 			h.A(h.Href("#content"), h.Class("view-skip"), g.Text("Skip to content")),
@@ -206,6 +222,13 @@ func (v *viewer) render(w http.ResponseWriter, status int, title, active string,
 						g.Map(v.navigation, func(link Link) g.Node {
 							return h.A(h.Href(link.Href), g.Text(link.Label))
 						}),
+					),
+					h.Label(h.Class("view-theme"), g.Attr("hidden"), g.Text("Theme"),
+						h.Select(h.ID("viewer-theme"),
+							h.Option(h.Value("system"), g.Text("System")),
+							h.Option(h.Value("light"), g.Text("Light")),
+							h.Option(h.Value("dark"), g.Text("Dark")),
+						),
 					),
 				),
 			),
@@ -219,6 +242,7 @@ func (v *viewer) render(w http.ResponseWriter, status int, title, active string,
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", contentPolicy+"; script-src 'nonce-"+nonce+"'")
 	w.WriteHeader(status)
 	_, _ = w.Write(rendered.Bytes())
 }

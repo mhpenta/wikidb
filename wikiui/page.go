@@ -199,7 +199,7 @@ func PageWithOptions(view wiki.PageView, links Links, options PageOptions) g.Nod
 		sidebar = append(sidebar, h.Details(h.Class("kb-identifiers"),
 			h.Summary(g.Text("Identifiers")),
 			h.Ul(g.Map(view.ExternalIDs, func(id wiki.ExternalID) g.Node {
-				return h.Li(h.Code(g.Text(id.String())))
+				return h.Li(h.Code(g.Text(id.String())), CopyButton("Copy ID", id.String()))
 			})),
 		))
 	}
@@ -409,7 +409,8 @@ func pageProperties(raw json.RawMessage) g.Node {
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
-	return h.Section(h.Class("kb-panel"), h.H2(g.Text("Properties")),
+	return h.Section(h.Class("kb-panel"),
+		h.Div(h.Class("kb-panel-heading"), h.H2(g.Text("Properties")), CopyButton("Copy JSON", string(raw))),
 		g.El("dl", h.Class("kb-properties"), g.Map(keys, func(key string) g.Node {
 			value := values[key]
 			label := string(value)

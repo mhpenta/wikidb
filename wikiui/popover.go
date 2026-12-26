@@ -329,7 +329,10 @@ func (p *citationPopovers) passageCard(id string, passage wiki.PassageRecord, lo
 		}
 		locatorText += "Cited at " + locator
 	}
-	var actions g.Group
+	actions := g.Group{CopyButton("Copy key", passage.Key)}
+	if passage.Quote != "" {
+		actions = append(actions, CopyButton("Copy quote", passage.Quote))
+	}
 	if passageURL != "" {
 		actions = append(actions, popoverButton("Open passage", passageURL, true))
 	}
@@ -357,14 +360,14 @@ func (p *citationPopovers) passageCard(id string, passage wiki.PassageRecord, lo
 		)),
 		g.If(passage.ExternalRef != "", h.P(h.Class("kb-popover-note"), g.Text("Reference: "+passage.ExternalRef))),
 		g.If(passageURL == "" && docURL != "", h.P(h.Class("kb-popover-note"), g.Text("No direct link to this passage. Open the document and go to the locator."))),
-		g.If(len(actions) > 0, h.Div(h.Class("kb-popover-actions"), actions)),
+		h.Div(h.Class("kb-popover-actions"), actions),
 	)
 }
 
 func (p *citationPopovers) sourceCard(id string, source wiki.Source, locator, detailsURL string) g.Node {
 	meta := parseSourceMetadata(source.Metadata)
 	docURL := p.resolveURL(source.URI)
-	var actions g.Group
+	actions := g.Group{CopyButton("Copy key", source.Key)}
 	if docURL != "" {
 		actions = append(actions, popoverButton("Open source", docURL, true))
 	}
@@ -375,6 +378,7 @@ func (p *citationPopovers) sourceCard(id string, source wiki.Source, locator, de
 	if locator != "" {
 		for _, passage := range p.passageList {
 			if passage.Source == source.Key && passage.Quote != "" && strings.EqualFold(strings.TrimSpace(passage.Locator), strings.TrimSpace(locator)) {
+				actions = append(actions, CopyButton("Copy quote", passage.Quote))
 				excerpt = h.BlockQuote(h.Class("kb-popover-quote"),
 					g.If(passage.Prefix != "", h.Span(h.Class("kb-muted"), g.Text(passage.Prefix))),
 					h.Mark(g.Text(passage.Quote)),
@@ -386,6 +390,7 @@ func (p *citationPopovers) sourceCard(id string, source wiki.Source, locator, de
 	}
 	if excerpt == nil {
 		if q := strings.TrimSpace(meta.Excerpt); q != "" {
+			actions = append(actions, CopyButton("Copy quote", meta.Excerpt))
 			excerpt = h.BlockQuote(h.Class("kb-popover-quote"), g.Text(q))
 		} else if s := strings.TrimSpace(meta.Summary); s != "" {
 			excerpt = h.P(h.Class("kb-popover-summary"), g.Text(s))
@@ -404,7 +409,7 @@ func (p *citationPopovers) sourceCard(id string, source wiki.Source, locator, de
 		g.If(locator != "", h.P(h.Class("kb-popover-locator"), g.Text(locator))),
 		excerpt,
 		g.If(source.Version != "", h.P(h.Class("kb-popover-note"), g.Text("Version: "+source.Version))),
-		g.If(len(actions) > 0, h.Div(h.Class("kb-popover-actions"), actions)),
+		h.Div(h.Class("kb-popover-actions"), actions),
 	)
 }
 

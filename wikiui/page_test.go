@@ -3,6 +3,7 @@ package wikiui_test
 import (
 	"bytes"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -157,6 +158,9 @@ func TestDiffEscapesContentAndShowsOmission(t *testing.T) {
 // beneath. Citations for sources and passages on the page open a native popover
 // that links to the passage or document directly, and offers a Details link when
 // the host supplies a Source route.
+// Clipboard templates contain the raw keys but never display them.
+var clipboardTemplates = regexp.MustCompile("(?s)<template>.*?</template>")
+
 func TestPageGroupsPassagesUnderTheirDocument(t *testing.T) {
 	page := wiki.PageView{
 		Title: "Acme", Kind: "company", Revision: 1,
@@ -213,7 +217,8 @@ func TestPageGroupsPassagesUnderTheirDocument(t *testing.T) {
 	if strings.Count(hosted, `<a class="kb-popover-details" href="/source/filing/customers">Details</a>`) != 1 {
 		t.Errorf("passage popover should be deduplicated: %s", hosted)
 	}
-	if strings.Contains(hosted, `>filing/customers<`) || strings.Contains(hosted, `>filing<`) {
+	visible := clipboardTemplates.ReplaceAllString(hosted, "")
+	if strings.Contains(visible, `>filing/customers<`) || strings.Contains(visible, `>filing<`) {
 		t.Errorf("popover header should not display raw internal source slugs: %s", hosted)
 	}
 
@@ -520,8 +525,9 @@ func TestPopoverDisplaysBadgeDateExcerptWithoutRawSlug(t *testing.T) {
 			t.Errorf("missing %q from %s", want, out)
 		}
 	}
+	visible := clipboardTemplates.ReplaceAllString(out, "")
 	for _, unwanted := range []string{`>acme-fy25<`, `>acme-q4-call<`} {
-		if strings.Contains(out, unwanted) {
+		if strings.Contains(visible, unwanted) {
 			t.Errorf("raw source slug %q should not appear in popover: %s", unwanted, out)
 		}
 	}

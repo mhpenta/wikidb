@@ -23,14 +23,23 @@ func RevisionDiff(diff wiki.RevisionDiff) g.Node {
 		g.Map(diff.Fields, func(change wiki.FieldChange) g.Node {
 			return h.Section(h.Class("kb-field"), h.H3(g.Text(change.Field)),
 				h.Div(h.Class("kb-field-values"),
-					h.Div(h.H4(g.Text("Before")), h.Pre(g.Text(fieldText(change.From)))),
-					h.Div(h.H4(g.Text("After")), h.Pre(g.Text(fieldText(change.To)))),
+					fieldValue(change.Field, "Before", change.From),
+					fieldValue(change.Field, "After", change.To),
 				),
 			)
 		}),
 		g.If(diff.BodyDiff != "", h.Pre(h.Class("kb-diff-body"), h.Code(diffLines(diff.BodyDiff)))),
 		g.If(diff.BodyDiffTruncated, h.P(h.Class("kb-muted"), g.Text("Some diff text is omitted."))),
 	)
+}
+
+func fieldValue(field, label string, value any) g.Node {
+	text := fieldText(value)
+	content := h.Pre(g.Text(text))
+	if field == "properties" {
+		content = CodeBlock("json", text)
+	}
+	return h.Div(h.H4(g.Text(label)), content)
 }
 
 func fieldText(value any) string {

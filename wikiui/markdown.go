@@ -25,7 +25,7 @@ var (
 			parser.WithAutoHeadingID(),
 			parser.WithInlineParsers(util.Prioritized(referenceParser{}, 150)),
 		),
-		goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(referenceRenderer{}, 100))),
+		goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(wikiRenderer{}, 100))),
 	)
 )
 
@@ -195,9 +195,11 @@ func (referenceParser) Parse(_ ast.Node, block text.Reader, context parser.Conte
 	return nil
 }
 
-type referenceRenderer struct{}
+type wikiRenderer struct{}
 
-func (referenceRenderer) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) {
+func (wikiRenderer) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) {
+	reg.Register(ast.KindFencedCodeBlock, renderCode)
+	reg.Register(ast.KindCodeBlock, renderCode)
 	reg.Register(referenceKind, func(w util.BufWriter, _ []byte, node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if entering {
 			return ast.WalkSkipChildren, node.(*referenceNode).content.Render(w)

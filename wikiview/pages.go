@@ -44,7 +44,10 @@ func (v *viewer) home(w http.ResponseWriter, r *http.Request) {
 			v.problem(w, r, err)
 			return
 		}
-		home = wikiui.Page(page, v.links())
+		home = g.Group{
+			h.Div(h.Class("view-actions"), wikiui.CopyButton("Copy Markdown", page.Body)),
+			wikiui.Page(page, v.links()),
+		}
 	}
 	kinds := make([]string, 0, len(overview.Stats.Pages))
 	for kind := range overview.Stats.Pages {
@@ -163,12 +166,30 @@ func (v *viewer) page(w http.ResponseWriter, r *http.Request) {
 		v.problem(w, r, err)
 		return
 	}
+	body := page.Body
+	if strings.TrimSpace(section) != "" {
+		// Section reads omit the rest of the body. Check the page identity
+		// in case the slug changed hands between the two reads.
+		full, err := v.service.Read(r.Context(), v.wiki.Slug, wiki.ReadRequest{
+			Page: page.Slug, Revision: page.Revision, Full: true,
+		})
+		if err != nil {
+			v.problem(w, r, err)
+			return
+		}
+		if full.PageID != page.PageID {
+			http.Error(w, "The page moved while loading. Reload to try again.", http.StatusConflict)
+			return
+		}
+		body = full.Body
+	}
 	v.render(w, http.StatusOK, page.Title, "browse",
 		h.Nav(h.Class("view-actions"), h.Aria("label", "Page"),
 			h.A(h.Href(v.base+"/browse"), g.Text("All pages")),
 			h.A(h.Href(v.link("/history/"+page.Slug, nil)), g.Text("History")),
 			g.If(section != "", h.A(h.Href(v.revisionLink(page.Slug, page.Revision)), g.Text("Full revision"))),
 			g.If(page.Revision < page.CurrentRevision, h.A(h.Href(v.pageLink(page.Slug, "")), g.Text("Latest revision"))),
+			wikiui.CopyButton("Copy Markdown", body),
 		),
 		wikiui.Page(page, v.links()),
 	)
@@ -364,8 +385,8 @@ func (v *viewer) source(w http.ResponseWriter, r *http.Request) {
 	}
 	documentURL, hasDocument := externalURL(cited.URI)
 	var resolved g.Node
-	if cited.Passage != nil {
-		resolved = h.BlockQuote(g.Text(cited.Passage.Text))
+	if cited.Passage != nil && cited.Passage.Text != "" {
+		resolved = g.Group{h.BlockQuote(g.Text(cited.Passage.Text)), wikiui.CopyButton("Copy quote", cited.Passage.Text)}
 	}
 
 	if passage := cited.Registered; passage != nil {
@@ -382,7 +403,7 @@ func (v *viewer) source(w http.ResponseWriter, r *http.Request) {
 			actions = append(actions, button("Open document", documentURL, !hasPassage))
 		}
 		v.render(w, http.StatusOK, cited.Title, "", h.Section(h.Class("view-card view-source"),
-			h.P(h.Class("view-meta"), g.Text(passage.Key)),
+			h.P(h.Class("view-meta"), g.Text(passage.Key), wikiui.CopyButton("Copy key", passage.Key)),
 			h.H1(h.Class("view-title"), g.Text(cited.Title)),
 			h.P(g.Text("Passage of "), h.A(h.Href(v.sourceLink(cited.Key, "")), g.Text(cited.Key))),
 			h.P(g.Textf("Locator: %s", passage.Locator)),
@@ -392,7 +413,9 @@ func (v *viewer) source(w http.ResponseWriter, r *http.Request) {
 				h.Mark(g.Text(passage.Quote)),
 				g.If(passage.Suffix != "", h.Span(h.Class("view-muted"), g.Text(passage.Suffix))),
 			)),
-			g.If(passage.ExternalRef != "", h.P(h.Class("view-muted"), g.Textf("Reference: %s", passage.ExternalRef))),
+			g.If(passage.Quote != "", wikiui.CopyButton("Copy quote", passage.Quote)),
+			g.If(passage.ExternalRef != "", h.P(h.Class("view-muted"), g.Textf("Reference: %s", passage.ExternalRef),
+				wikiui.CopyButton("Copy reference", passage.ExternalRef))),
 			g.If(passage.Version != "", h.P(h.Class("view-muted"), g.Textf("Text version: %s", passage.Version))),
 			g.If(cited.Version != "", h.P(h.Class("view-muted"), g.Textf("Document version: %s", cited.Version))),
 			g.If(!hasPassage && hasDocument, h.P(h.Class("view-muted"), g.Text("This passage has no link of its own. Open the document and go to the locator."))),
@@ -417,7 +440,7 @@ func (v *viewer) source(w http.ResponseWriter, r *http.Request) {
 		registered = h.Section(h.Class("view-passages"), h.H2(g.Text("Passages")),
 			h.Ul(g.Map(passages.Items, func(passage wiki.PassageRecord) g.Node {
 				return h.Li(h.A(h.Href(v.citationLink(passage.Key, "")), g.Text(passage.Locator)),
-					h.Span(h.Class("view-muted"), g.Text(" · "+passage.Key)))
+					h.Span(h.Class("view-muted"), g.Text(" · "+passage.Key)), wikiui.CopyButton("Copy key", passage.Key))
 			})), next)
 	}
 	var external g.Node
@@ -425,7 +448,7 @@ func (v *viewer) source(w http.ResponseWriter, r *http.Request) {
 		external = h.P(h.Class("view-source-actions"), button("Open source", documentURL, true))
 	}
 	v.render(w, http.StatusOK, cited.Title, "", h.Section(h.Class("view-card view-source"),
-		h.P(h.Class("view-meta"), g.Text(cited.Key)),
+		h.P(h.Class("view-meta"), g.Text(cited.Key), wikiui.CopyButton("Copy key", cited.Key)),
 		h.H1(h.Class("view-title"), g.Text(cited.Title)),
 		g.If(locator != "", h.P(g.Textf("Locator: %s", locator))),
 		g.If(cited.Version != "", h.P(g.Textf("Version: %s", cited.Version))),
